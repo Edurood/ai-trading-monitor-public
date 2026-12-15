@@ -1,0 +1,216 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type {
+  BankrollCurrency,
+  BankrollSettings,
+  GerenSpreadsheetState,
+} from "@/lib/banca";
+import type { RealExecutedTrade, StakeExecutionMode } from "@/lib/analysis/bankrollBridge";
+
+/**
+ * Sentinela reservada na tabela `analysis_records` (que já existe no Supabase em produção).
+ * É automaticamente filtrada de `listAnalysisHistory()` e protegida em `clearAnalysisHistory()`.
+ */
+export const CLOUD_BANKROLL_ASSET_KEY = "__CLOUD_BANKROLL_STATE__";
+export const CLOUD_BANKROLL_TIMEFRAME_KEY = "CLOUD";
+
+export interface CloudBankrollPayload {
+  version: 1;
+  updatedAt: string;
+  activeCurrency: BankrollCurrency;
+  settingsBRL: BankrollSettings;
+  settingsUSD: BankrollSettings;
+  gerenBRL: GerenSpreadsheetState;
+  gerenUSD: GerenSpreadsheetState;
+  tradesBRL: RealExecutedTrade[];
+  tradesUSD: RealExecutedTrade[];
+  stakeMode: StakeExecutionMode;
+  /** Timestamp ISO da última limpeza global de sinais antigos (sincroniza entre PCs) */
+  signalsClearedAt?: string | null;
+}
+
+let memoryCloudState: CloudBankrollPayload | null = null;
+let cachedSupabase: { key: string; client: SupabaseClient } | null = null;
+
+function getSupabaseAdminClient(): SupabaseClient | null {
+  const url = process.env.SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceRoleKey) return null;
+
+  const cacheKey = `${url}|${serviceRoleKey}`;
+  if (cachedSupabase && cachedSupabase.key === cacheKey) {
+    return cachedSupabase.client;
+  }
+
+  try {
+    const client = createClient(url, serviceRoleKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    cachedSupabase = { key: cacheKey, client };
+    return client;
+  } catch {
+    return null;
+  }
+}
+
+export function isValidCloudBankrollPayload(
+  input: unknown
+): input is CloudBankrollPayload {
+  if (!input || typeof input !== "object") return false;
+  const obj = input as Record<string, unknown>;
+  return (
+    obj.version === 1 &&
+    typeof obj.updatedAt === "string" &&
+    (obj.activeCurrency === "BRL" || obj.activeCurrency === "USD") &&
+    typeof obj.settingsBRL === "object" &&
+    obj.settingsBRL !== null &&
+    typeof obj.settingsUSD === "object" &&
+    obj.settingsUSD !== null &&
+    typeof obj.gerenBRL === "object" &&
+    obj.gerenBRL !== null &&
+    typeof obj.gerenUSD === "object" &&
+    obj.gerenUSD !== null
+  );
+}
+
+/**
+ * Carrega o snapshot sincronizado da banca na nuvem a partir da tabela `analysis_records`
+ * (já existente no Supabase de produção — zero migração manual necessária).
+ */
+export async function loadCloudBankrollState(): Promise<{
+  state: CloudBankrollPayload | null;
+  isSupabaseActive: boolean;
+}> {
+  const client = getSupabaseAdminClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from("analysis_records")
+        .select("id, factors, analyzed_at")
+        .eq("asset", CLOUD_BANKROLL_ASSET_KEY)
+        .order("analyzed_at", { ascending: false })
+        .limit(1);
+
+      if (!error && Array.isArray(data) && data.length > 0) {
+        const row = data[0];
+        if (row?.factors && typeof row.factors === "object") {
+          const factors = row.factors as Record<string, unknown>;
+          const payload = factors.__cloudBankroll;
+          if (isValidCloudBankrollPayload(payload)) {
+            memoryCloudState = payload;
+            return { state: payload, isSupabaseActive: true };
+          }
+        }
+      }
+      return { state: memoryCloudState, isSupabaseActive: true };
+    } catch (err) {
+      console.warn("[BankrollCloud] Falha ao ler Supabase, usando memória:", err);
+    }
+  }
+
+  return { state: memoryCloudState, isSupabaseActive: false };
+}
+
+/**
+ * Salva o snapshot completo da banca (BRL + USD + GEREN + Trades + signalsClearedAt)
+ * na tabela `analysis_records` do Supabase para sincronização automática entre todos os PCs e celular.
+ */
+export async function saveCloudBankrollState(
+  payload: CloudBankrollPayload
+): Promise<{
+  state: CloudBankrollPayload;
+  isPersistedToDatabase: boolean;
+  dbError?: string;
+}> {
+  const normalized: CloudBankrollPayload = {
+    ...payload,
+    version: 1,
+    updatedAt: payload.updatedAt || new Date().toISOString(),
+    tradesBRL: Array.isArray(payload.tradesBRL) ? payload.tradesBRL.slice(-200) : [],
+    tradesUSD: Array.isArray(payload.tradesUSD) ? payload.tradesUSD.slice(-200) : [],
+  };
+
+  memoryCloudState = normalized;
+
+  const client = getSupabaseAdminClient();
+  if (client) {
+    try {
+      const { data: existingRows, error: selectErr } = await client
+        .from("analysis_records")
+        .select("id")
+        .eq("asset", CLOUD_BANKROLL_ASSET_KEY)
+        .order("analyzed_at", { ascending: false })
+        .limit(1);
+
+      if (selectErr) {
+        console.warn("[BankrollCloud] Erro ao consultar analysis_records:", selectErr.message);
+        return {
+          state: normalized,
+          isPersistedToDatabase: false,
+          dbError: selectErr.message,
+        };
+      }
+
+      if (Array.isArray(existingRows) && existingRows.length > 0 && existingRows[0]?.id !== undefined) {
+        const { error: updateErr } = await client
+          .from("analysis_records")
+          .update({
+            analyzed_at: normalized.updatedAt,
+            factors: { __cloudBankroll: normalized },
+          })
+          .eq("id", existingRows[0].id);
+
+        if (!updateErr) {
+          return { state: normalized, isPersistedToDatabase: true };
+        }
+        console.warn("[BankrollCloud] Erro Supabase update:", updateErr.message);
+        return {
+          state: normalized,
+          isPersistedToDatabase: false,
+          dbError: updateErr.message,
+        };
+      }
+
+      const { error: insertErr } = await client.from("analysis_records").insert({
+        asset: CLOUD_BANKROLL_ASSET_KEY,
+        timeframe: CLOUD_BANKROLL_TIMEFRAME_KEY,
+        analyzed_at: normalized.updatedAt,
+        entry_price: null,
+        signal: "AGUARDAR",
+        classification: "AGUARDAR",
+        score: 0,
+        confidence: 0,
+        factors: { __cloudBankroll: normalized },
+        expiration: 1,
+        result: null,
+      });
+
+      if (!insertErr) {
+        return { state: normalized, isPersistedToDatabase: true };
+      }
+      console.warn("[BankrollCloud] Erro Supabase insert:", insertErr.message);
+      return {
+        state: normalized,
+        isPersistedToDatabase: false,
+        dbError: insertErr.message,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn("[BankrollCloud] Exceção ao salvar no Supabase:", msg);
+      return {
+        state: normalized,
+        isPersistedToDatabase: false,
+        dbError: msg,
+      };
+    }
+  }
+
+  return {
+    state: normalized,
+    isPersistedToDatabase: false,
+    dbError: "SUPABASE_URL ou SUPABASE_SERVICE_ROLE_KEY não configurados",
+  };
+}
+
+export function clearCloudBankrollMemory(): void {
+  memoryCloudState = null;
+}

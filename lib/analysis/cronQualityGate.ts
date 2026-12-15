@@ -1,0 +1,176 @@
+/**
+ * lib/analysis/cronQualityGate.ts
+ *
+ * Camada de afiação quantitativa do Monitor 24/7 (calibrada com auditoria real de 70 sinais):
+ * - Micro-Quadrante M1 (`cron_micro_q15`) desligado por padrão (41,7% WR geral; 25,0% WR em Cripto = -R$ 63).
+ * - CHOP >= 50 bloqueado em todos os pares (40,0% WR vs 70,3% WR com CHOP < 50).
+ * - Anti-exaustão ADX >= 38 e filtro de Tendência Moderada (79,2% WR em ADX 22-35 vs 50,0% WR acima de 35).
+ * - Cripto no Cron: bloqueia M1 (50% WR vs 77,8% WR em Forex M1), exige Tendência Forte, CHOP < 45,
+ *   ADX saudável (22-36), macro direcional em ETH/SOL/TRUMP e aprovação ao vivo da IA Juíza quando configurada.
+ * - Forex / DXY / Ouro: M1 (77,8% WR), M5 (90,9% WR) e M15 (60,0% WR) mantidos 100% ativos.
+ */
+
+export const HIGH_NOISE_CRYPTO_ASSETS = new Set([
+  "ETH/USDT",
+  "SOL/USDT",
+  "TRUMP/USDT",
+]);
+
+export function isCryptoAsset(asset: string): boolean {
+  const upper = String(asset || "").trim().toUpperCase();
+  return (
+    upper.includes("USDT") ||
+    ["BITCOIN", "ETHEREUM", "SOLANA", "RIPPLE", "DOGECOIN", "BNB", "CARDANO"].some(
+      (kw) => upper.includes(kw)
+    )
+  );
+}
+
+/**
+ * Por padrão o Micro-Quadrante M1 fica DESLIGADO no Cron 24/7 (auditoria real: 10W/14L = 41,7% WR, -R$ 54,90).
+ * Só pode ser reativado explicitamente via CRON_ENABLE_MICRO_Q15=true, e mesmo assim NUNCA em Cripto (25% WR).
+ */
+export function isMicroQuadrantAllowedInCron(asset: string): boolean {
+  if (process.env.CRON_ENABLE_MICRO_Q15 !== "true") {
+    return false;
+  }
+  if (isCryptoAsset(asset)) {
+    return false;
+  }
+  return true;
+}
+
+export interface CronQualityGateInput {
+  asset: string;
+  timeframe: string;
+  confidence: number;
+  regimeLabel?: string | null;
+  adxValue?: number | null;
+  chopValue?: number | null;
+  realMacroTrend?: string | null;
+  realMacroAligned?: boolean;
+}
+
+export interface CronQualityGateResult {
+  allowed: boolean;
+  reason?: string;
+  isCrypto: boolean;
+}
+
+function isModerateOrRangeRegime(regimeLabel?: string | null): boolean {
+  const s = String(regimeLabel || "");
+  return /Tendência Moderada|Consolidação|Range|Lateral/i.test(s);
+}
+
+function isStrongTrendRegime(regimeLabel?: string | null): boolean {
+  const s = String(regimeLabel || "");
+  return /Tendência Forte/i.test(s);
+}
+
+function isDirectionalMacro(realMacroTrend?: string | null): boolean {
+  const s = String(realMacroTrend || "").toUpperCase();
+  return s.includes("ALTA") || s.includes("BAIXA");
+}
+
+/**
+ * Avalia os filtros afiados de qualidade pré-IA para sinais do Cron 24/7 (Pré-Alerta e Confirmado).
+ * Campos opcionais (`adxValue`, `chopValue`) só bloqueiam quando presentes como número finito,
+ * garantindo compatibilidade retroativa com mocks de teste.
+ */
+export function evaluateCronSignalQuality(
+  input: CronQualityGateInput
+): CronQualityGateResult {
+  const tf = String(input.timeframe || "").trim().toUpperCase();
+  const crypto = isCryptoAsset(input.asset);
+  const adx = typeof input.adxValue === "number" && Number.isFinite(input.adxValue)
+    ? input.adxValue
+    : null;
+  const chop = typeof input.chopValue === "number" && Number.isFinite(input.chopValue)
+    ? input.chopValue
+    : null;
+  const moderateOrRange = isModerateOrRangeRegime(input.regimeLabel);
+  const strongTrend = isStrongTrendRegime(input.regimeLabel);
+
+  // 1. Trava universal de mercado sujo/travado (CHOP >= 50 -> 40% WR real vs 70,3% abaixo de 50)
+  if (chop !== null && chop >= 50) {
+    return { allowed: false, reason: "chop_elevado_mercado_sujo", isCrypto: crypto };
+  }
+
+  // 2. Regras cirúrgicas para CRIPTO (preserva Forex/DXY/XAU M1 em 77,8% e M5 em 90,9%)
+  if (crypto) {
+    // Bloqueia M1 em Cripto no Cron (alta taxa de pavio/ruído; Forex M1 continua 100% ativo!)
+    if (tf === "M1") {
+      return { allowed: false, reason: "cripto_m1_bloqueado_ruido", isCrypto: true };
+    }
+    // Cripto exige mercado mais limpo (CHOP < 45)
+    if (chop !== null && chop >= 45) {
+      return { allowed: false, reason: "cripto_chop_acima_45", isCrypto: true };
+    }
+    // Cripto rejeita Tendência Moderada ou Consolidação
+    if (moderateOrRange) {
+      return { allowed: false, reason: "cripto_exige_tendencia_forte", isCrypto: true };
+    }
+    // Cripto exige ADX na zona ouro saudável (22 a 36), ou tendência forte alinhada à macro com CHOP limpo (até ADX 50)
+    const allowsStrongAlignedCrypto =
+      adx !== null &&
+      adx > 36 &&
+      adx <= 50 &&
+      strongTrend &&
+      chop !== null &&
+      chop < 45 &&
+      input.confidence >= 82 &&
+      input.realMacroAligned === true;
+    if (adx !== null && (adx < 22 || (adx > 36 && !allowsStrongAlignedCrypto))) {
+      return { allowed: false, reason: "cripto_adx_fora_zona_ouro", isCrypto: true };
+    }
+    // Pares historicamente ruidosos (ETH/USDT 16,7%, SOL/USDT 0%, TRUMP/USDT 0%) exigem barra máxima
+    if (HIGH_NOISE_CRYPTO_ASSETS.has(input.asset.toUpperCase())) {
+      if (input.confidence < 88) {
+        return { allowed: false, reason: "cripto_ruidosa_confianca_insuficiente", isCrypto: true };
+      }
+      if (input.realMacroTrend && !isDirectionalMacro(input.realMacroTrend)) {
+        return { allowed: false, reason: "cripto_ruidosa_exige_macro_direcional", isCrypto: true };
+      }
+    }
+  } else {
+    // 3. Regras para FOREX / DXY / OURO (já em 80% WR — corta apenas as 2 fontes reais de loss)
+    // Tendência Moderada/Range: exige CHOP limpo (< 48) e ADX saudável (< 36); Range/Lateral exige barra maior (>= 85%)
+    if (moderateOrRange) {
+      const isRangeOnly = /Consolidação|Range|Lateral/i.test(String(input.regimeLabel || ""));
+      const passesStrictModerate = isRangeOnly
+        ? (adx === null || adx < 35) && (chop === null || chop < 45) && input.confidence >= 85
+        : (adx === null || (adx >= 18 && adx < 36)) &&
+          (chop === null || chop < 48) &&
+          input.confidence >= 76;
+      if (!passesStrictModerate) {
+        return { allowed: false, reason: "tendencia_moderada_sem_forca", isCrypto: false };
+      }
+    }
+
+    // Anti-exaustão: ADX >= 38 — só libera se for Tendência Forte + CHOP < 45 + Confiança >= 85
+    if (adx !== null && adx >= 38) {
+      const passesExhaustionCheck =
+        strongTrend && (chop === null || chop < 45) && input.confidence >= 85;
+      if (!passesExhaustionCheck) {
+        return { allowed: false, reason: "tendencia_exausta_adx_alto", isCrypto: false };
+      }
+    }
+  }
+
+  return { allowed: true, isCrypto: crypto };
+}
+
+/**
+ * Pós-IA para Cripto: quando a chave Gemini está configurada no servidor,
+ * exige aprovação EXPLÍCITA ao vivo da IA Juíza (impede entrada em Cripto por fallback "CAUTELA").
+ */
+export function requiresLiveAiApprovalForCrypto(params: {
+  asset: string;
+  geminiConfigured: boolean;
+  judgeVerdict: string;
+  liveAiConfirmed?: boolean;
+}): boolean {
+  if (!isCryptoAsset(params.asset)) return true;
+  if (!params.geminiConfigured) return true;
+  return params.judgeVerdict === "APROVAR" && Boolean(params.liveAiConfirmed);
+}

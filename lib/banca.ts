@@ -1,0 +1,906 @@
+export type ManagementModel =
+  | "mao_fixa"
+  | "soros"
+  | "sorosgale"
+  | "martingale"
+  | "ciclos";
+
+export type EntryMode = "percent_current" | "percent_initial" | "fixed";
+export type BankrollCurrency = "BRL" | "USD";
+
+export type BankrollSettings = {
+  currency?: BankrollCurrency; // Moeda principal da banca ("BRL" = R$ | "USD" = $)
+  initialBankroll: number;
+  currentBankrollManual?: number;
+  entryMode: EntryMode;
+  entryPercent: number; // Porcentagem de cada entrada (Ex: 1%, 2%, 3%, 5%)
+  fixedEntryValue: number; // Valor fixo de entrada (caso entryMode === 'fixed')
+  stopWinPercent: number; // Meta diária em % (Ex: 3%, 5%, 10%)
+  stopLossPercent: number; // Limite de perda em % (Ex: 5%, 10%, 15%)
+  payoutPercent: number; // Payout da corretora em % (Ex: 85%)
+  managementModel: ManagementModel;
+  martingaleMultiplier: number; // Multiplicador de recuperação (Ex: 2.1)
+  maxMartingaleSteps: number; // 0, 1 ou 2 gales
+  sorosLevels: number; // Níveis de soros (Ex: 3 a 5)
+  sorosReinvestmentPercent: number; // Reinvestimento de lucro no Soros (Ex: 100% ou 80%)
+  cycleLevels: number; // Ciclos de proteção
+  targetProfit: number; // Meta em valor financeiro
+  riskPercent: number; // Risco por trade em %
+  dollarRate: number; // Cotação USD/BRL
+  operationsPerDay: number; // Operações estimadas por dia
+};
+
+export const DEFAULT_BANKROLL_SETTINGS: BankrollSettings = {
+  currency: "BRL",
+  initialBankroll: 1000,
+  currentBankrollManual: 1000,
+  entryMode: "percent_current",
+  entryPercent: 2, // 2% da banca por operação
+  fixedEntryValue: 20,
+  stopWinPercent: 5, // Meta diária de 5%
+  stopLossPercent: 10, // Stop loss diário de 10%
+  payoutPercent: 85, // 85% de payout padrão
+  managementModel: "soros",
+  martingaleMultiplier: 2.1,
+  maxMartingaleSteps: 1,
+  sorosLevels: 3,
+  sorosReinvestmentPercent: 100,
+  cycleLevels: 2,
+  targetProfit: 100,
+  riskPercent: 2,
+  dollarRate: 5.5,
+  operationsPerDay: 5,
+};
+
+export const DEFAULT_BANKROLL_SETTINGS_USD: BankrollSettings = {
+  ...DEFAULT_BANKROLL_SETTINGS,
+  currency: "USD",
+  initialBankroll: 200,
+  currentBankrollManual: 200,
+  fixedEntryValue: 5,
+  targetProfit: 100,
+  dollarRate: 5.69,
+};
+
+export function getDefaultBankrollSettings(
+  currency: BankrollCurrency = "BRL"
+): BankrollSettings {
+  return currency === "USD"
+    ? { ...DEFAULT_BANKROLL_SETTINGS_USD }
+    : { ...DEFAULT_BANKROLL_SETTINGS };
+}
+
+/**
+ * Fórmulas Matemáticas da Planilha de Gestão Profissional
+ */
+
+/**
+ * Ponto de Equilíbrio Matemático (Breakeven WinRate):
+ * Assertividade mínima necessária para não ter prejuízo dado o Payout da corretora.
+ * Fórmula: Breakeven = (1 / (1 + (Payout / 100))) * 100
+ */
+export function calculateBreakevenWinRate(payoutPercent: number): number {
+  if (payoutPercent <= 0) return 100;
+  return Number(((1 / (1 + payoutPercent / 100)) * 100).toFixed(2));
+}
+
+/**
+ * Expectativa Matemática de Retorno por Operação (EV - Expected Value):
+ * EV = (WinRate% * Payout%) - (LossRate% * 100%)
+ */
+export function calculateExpectedValue(
+  winRate: number,
+  payoutPercent: number,
+  entryAmount: number
+): { evPercent: number; evCash: number } {
+  const pWin = winRate / 100;
+  const pLoss = 1 - pWin;
+  const evPercent = pWin * payoutPercent - pLoss * 100;
+  const evCash = (evPercent / 100) * entryAmount;
+  return {
+    evPercent: Number(evPercent.toFixed(2)),
+    evCash: Number(evCash.toFixed(2)),
+  };
+}
+
+/**
+ * Projeção de Crescimento com Juros Compostos:
+ * Saldo Final = Saldo Inicial * (1 + Taxa Diária %)^Dias
+ */
+export function calculateCompoundGrowth(
+  initialBankroll: number,
+  dailyPercent: number,
+  days: number
+): { day: number; bankroll: number; dailyProfit: number; totalProfit: number }[] {
+  const list = [];
+  let current = initialBankroll;
+  const rate = dailyPercent / 100;
+
+  for (let i = 1; i <= days; i++) {
+    const profit = current * rate;
+    current += profit;
+    list.push({
+      day: i,
+      bankroll: Number(current.toFixed(2)),
+      dailyProfit: Number(profit.toFixed(2)),
+      totalProfit: Number((current - initialBankroll).toFixed(2)),
+    });
+  }
+  return list;
+}
+
+/**
+ * Tabela de Soros da Planilha:
+ * Simula a evolução dos níveis de Soros com o reinvestimento de lucros.
+ */
+export function calculateSorosTable(
+  baseEntry: number,
+  payoutPercent: number,
+  levels: number,
+  reinvestmentPercent = 100
+): { level: number; stake: number; profit: number; cumulativeProfit: number }[] {
+  const table = [];
+  let currentStake = baseEntry;
+  let cumulative = 0;
+
+  for (let lvl = 1; lvl <= levels; lvl++) {
+    const profit = (currentStake * payoutPercent) / 100;
+    cumulative += profit;
+    table.push({
+      level: lvl,
+      stake: Number(currentStake.toFixed(2)),
+      profit: Number(profit.toFixed(2)),
+      cumulativeProfit: Number(cumulative.toFixed(2)),
+    });
+    // Próxima entrada = entrada base + (lucro * % de reinvestimento)
+    currentStake = baseEntry + (profit * reinvestmentPercent) / 100;
+  }
+
+  return table;
+}
+
+/**
+ * Tabela de Martingale da Planilha:
+ * Calcula a progressão de recuperação controlada com multiplicador e acumulação de prejuízo.
+ */
+export function calculateMartingaleTable(
+  baseEntry: number,
+  payoutPercent: number,
+  maxSteps: number,
+  multiplier = 2.1
+): { step: number; stake: number; totalRisk: number; netProfitOnWin: number }[] {
+  const table = [];
+  let accumulatedRisk = 0;
+  let currentStake = baseEntry;
+
+  for (let step = 0; step <= maxSteps; step++) {
+    accumulatedRisk += currentStake;
+    const grossReturn = (currentStake * payoutPercent) / 100;
+    const netProfit = grossReturn - (accumulatedRisk - currentStake);
+
+    table.push({
+      step,
+      stake: Number(currentStake.toFixed(2)),
+      totalRisk: Number(accumulatedRisk.toFixed(2)),
+      netProfitOnWin: Number(netProfit.toFixed(2)),
+    });
+
+    currentStake = currentStake * multiplier;
+  }
+
+  return table;
+}
+
+export const BANCA_STORAGE_KEY = "ai_trading_banca_settings";
+export const BANCA_ACTIVE_CURRENCY_KEY = "ai_trading_banca_active_currency_v1";
+
+export function getBankrollStorageKey(currency: BankrollCurrency): string {
+  return currency === "USD"
+    ? `${BANCA_STORAGE_KEY}_usd`
+    : `${BANCA_STORAGE_KEY}_brl`;
+}
+
+function getStorage(): Storage | null {
+  if (typeof window !== "undefined" && window.localStorage) {
+    return window.localStorage;
+  }
+  if (typeof localStorage !== "undefined") {
+    return localStorage;
+  }
+  return null;
+}
+
+const listeners = new Set<() => void>();
+
+function notifyListeners() {
+  listeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {}
+  });
+}
+
+function readLegacyBankrollCurrency(storage: Storage): BankrollCurrency | null {
+  try {
+    const raw = storage.getItem(BANCA_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<BankrollSettings>;
+    return parsed.currency === "USD" ? "USD" : "BRL";
+  } catch {
+    return null;
+  }
+}
+
+export function getActiveBankrollCurrency(): BankrollCurrency {
+  const storage = getStorage();
+  if (!storage) return "BRL";
+  try {
+    const saved = storage.getItem(BANCA_ACTIVE_CURRENCY_KEY);
+    if (saved === "USD" || saved === "BRL") return saved;
+    const legacy = readLegacyBankrollCurrency(storage);
+    return legacy ?? "BRL";
+  } catch {
+    return "BRL";
+  }
+}
+
+export function subscribeBankroll(listener: () => void): () => void {
+  listeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (
+      event.key === BANCA_STORAGE_KEY ||
+      event.key === BANCA_ACTIVE_CURRENCY_KEY ||
+      event.key === getBankrollStorageKey("BRL") ||
+      event.key === getBankrollStorageKey("USD")
+    ) {
+      cachedCacheKey = null;
+      listener();
+    }
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", onStorage);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("storage", onStorage);
+    }
+  };
+}
+
+let cachedSettings: BankrollSettings = DEFAULT_BANKROLL_SETTINGS;
+let cachedCacheKey: string | null = null;
+
+export function loadBankrollSettingsForCurrency(
+  currency: BankrollCurrency
+): BankrollSettings {
+  const defaults = getDefaultBankrollSettings(currency);
+  const storage = getStorage();
+  if (!storage) return defaults;
+  try {
+    const perCurrencyRaw = storage.getItem(getBankrollStorageKey(currency));
+    if (perCurrencyRaw) {
+      return {
+        ...defaults,
+        ...JSON.parse(perCurrencyRaw),
+        currency,
+      };
+    }
+    // Migração segura de 1 única vez: só aproveita a chave legada se ela pertencia à MESMA moeda
+    const legacyRaw = storage.getItem(BANCA_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacyParsed = JSON.parse(legacyRaw) as Partial<BankrollSettings>;
+      const legacyCurrency: BankrollCurrency =
+        legacyParsed.currency === "USD" ? "USD" : "BRL";
+      if (legacyCurrency === currency) {
+        return {
+          ...defaults,
+          ...legacyParsed,
+          currency,
+        };
+      }
+    }
+    return defaults;
+  } catch {
+    return defaults;
+  }
+}
+
+export function getBankrollSnapshot(): BankrollSettings {
+  const storage = getStorage();
+  if (!storage) return DEFAULT_BANKROLL_SETTINGS;
+  try {
+    const activeCurrency = getActiveBankrollCurrency();
+    const perCurrencyRaw = storage.getItem(getBankrollStorageKey(activeCurrency));
+    const legacyRaw = perCurrencyRaw ? null : storage.getItem(BANCA_STORAGE_KEY);
+    const cacheKey = `${activeCurrency}::${perCurrencyRaw ?? ""}::${legacyRaw ?? ""}`;
+    if (cacheKey !== cachedCacheKey) {
+      cachedCacheKey = cacheKey;
+      cachedSettings = loadBankrollSettingsForCurrency(activeCurrency);
+    }
+    return cachedSettings;
+  } catch {
+    return DEFAULT_BANKROLL_SETTINGS;
+  }
+}
+
+export function getBankrollServerSnapshot(): BankrollSettings {
+  return DEFAULT_BANKROLL_SETTINGS;
+}
+
+/**
+ * Invalida o cache interno e notifica todos os assinantes (useSyncExternalStore / BankrollExecutionBar)
+ * após sincronização externa da nuvem.
+ */
+export function notifyBankrollExternalSync(): void {
+  cachedCacheKey = null;
+  notifyListeners();
+}
+
+export function loadBankrollSettings(currency?: BankrollCurrency): BankrollSettings {
+  if (currency) return loadBankrollSettingsForCurrency(currency);
+  return getBankrollSnapshot();
+}
+
+export function saveBankrollSettings(settings: BankrollSettings): void {
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    const targetCurrency: BankrollCurrency =
+      settings.currency === "USD" || settings.currency === "BRL"
+        ? settings.currency
+        : getActiveBankrollCurrency();
+    const normalized: BankrollSettings = {
+      ...getDefaultBankrollSettings(targetCurrency),
+      ...settings,
+      currency: targetCurrency,
+    };
+    const raw = JSON.stringify(normalized);
+    storage.setItem(getBankrollStorageKey(targetCurrency), raw);
+    storage.setItem(BANCA_ACTIVE_CURRENCY_KEY, targetCurrency);
+    cachedCacheKey = `${targetCurrency}::${raw}::`;
+    cachedSettings = normalized;
+    notifyListeners();
+  } catch {}
+}
+
+/**
+ * Alterna entre a carteira independente em Real (BRL) e a carteira independente em Dólar (USD)
+ * sem converter nem sobrescrever os valores da outra moeda.
+ */
+export function switchBankrollCurrency(
+  nextCurrency: BankrollCurrency
+): BankrollSettings {
+  const storage = getStorage();
+  if (!storage) return getDefaultBankrollSettings(nextCurrency);
+  try {
+    const currentCurrency = getActiveBankrollCurrency();
+    // Garante que a carteira atual fique persistida na sua própria chave antes de trocar
+    if (!storage.getItem(getBankrollStorageKey(currentCurrency))) {
+      const currentData = loadBankrollSettingsForCurrency(currentCurrency);
+      storage.setItem(
+        getBankrollStorageKey(currentCurrency),
+        JSON.stringify(currentData)
+      );
+    }
+    storage.setItem(BANCA_ACTIVE_CURRENCY_KEY, nextCurrency);
+    const nextSettings = loadBankrollSettingsForCurrency(nextCurrency);
+    const raw = storage.getItem(getBankrollStorageKey(nextCurrency)) ?? "";
+    const legacyRaw = raw ? "" : storage.getItem(BANCA_STORAGE_KEY) ?? "";
+    cachedCacheKey = `${nextCurrency}::${raw}::${legacyRaw}`;
+    cachedSettings = nextSettings;
+    notifyListeners();
+    return nextSettings;
+  } catch {
+    return getDefaultBankrollSettings(nextCurrency);
+  }
+}
+
+/* ============================================================================
+ * MOTOR FIEL À PLANILHA "GEREN - Copia.xlsx" (GEREN B10 + 5x / 10x / 18x)
+ * Todas as fórmulas replicam 1:1 as células das abas GEREN B10 e 5x/10x/18x.
+ * ============================================================================ */
+
+export interface GerenDailyInput {
+  initialOverride?: number | null;
+  finalBankroll?: number | null;
+}
+
+export interface GerenMonthlyEntry {
+  monthIndex: number; // 1..12
+  month: string;
+  loss: number;
+  gain: number;
+  notes: string;
+}
+
+export interface GerenSpreadsheetState {
+  goalBankroll: number; // E8: Meta de Ganho (ex: 1500)
+  sorosInitialValue: number; // D26: Valor inicial do Soros Nível 4 (ex: 5)
+  sorosPayoutPercent: number; // E33: Payout do Soros Nível 4 (ex: 87%)
+  multiXFirstEntry: number; // W6 / H4: 1° Entrada do Gerenciamento 5x/10x/18x (ex: 3)
+  multiXPayoutPercent: number; // V6 / G4: Payout do Gerenciamento 5x/10x/18x (ex: 90%)
+  converterUsdToBrl: number; // C38: Conversão Dólar -> Real
+  converterBrlToUsd: number; // C40: Conversão Real -> Dólar
+  converterQuickUsd: number; // W57 / M4: Conversor rápido Dólar -> Real
+  dailyEntries: Record<number, GerenDailyInput>; // Dias 1..31 (O6:O36 e N6:N36)
+  monthlyBalance: GerenMonthlyEntry[]; // I39:N50 (JANEIRO..DEZEMBRO)
+}
+
+export const GEREN_MONTHS = [
+  "JANEIRO",
+  "FEVEREIRO",
+  "MARÇO",
+  "ABRIL",
+  "MAIO",
+  "JUNHO",
+  "JULHO",
+  "AGOSTO",
+  "SETEMBRO",
+  "OUTUBRO",
+  "NOVEMBRO",
+  "DEZEMBRO",
+] as const;
+
+export function createDefaultMonthlyBalance(): GerenMonthlyEntry[] {
+  return GEREN_MONTHS.map((month, idx) => ({
+    monthIndex: idx + 1,
+    month,
+    loss: 0,
+    gain: 0,
+    notes: "",
+  }));
+}
+
+export const DEFAULT_GEREN_STATE: GerenSpreadsheetState = {
+  goalBankroll: 1500,
+  sorosInitialValue: 5,
+  sorosPayoutPercent: 87,
+  multiXFirstEntry: 3,
+  multiXPayoutPercent: 90,
+  converterUsdToBrl: 21,
+  converterBrlToUsd: 25,
+  converterQuickUsd: 5,
+  dailyEntries: {},
+  monthlyBalance: createDefaultMonthlyBalance(),
+};
+
+export const DEFAULT_GEREN_STATE_USD: GerenSpreadsheetState = {
+  goalBankroll: 500,
+  sorosInitialValue: 2,
+  sorosPayoutPercent: 87,
+  multiXFirstEntry: 2,
+  multiXPayoutPercent: 90,
+  converterUsdToBrl: 21,
+  converterBrlToUsd: 25,
+  converterQuickUsd: 5,
+  dailyEntries: {},
+  monthlyBalance: createDefaultMonthlyBalance(),
+};
+
+export function getDefaultGerenState(
+  currency: BankrollCurrency = "BRL"
+): GerenSpreadsheetState {
+  const base = currency === "USD" ? DEFAULT_GEREN_STATE_USD : DEFAULT_GEREN_STATE;
+  return {
+    ...base,
+    dailyEntries: {},
+    monthlyBalance: createDefaultMonthlyBalance(),
+  };
+}
+
+/**
+ * Preset idêntico aos números originais salvos na planilha GEREN - Copia.xlsx
+ * (Banca R$ 100 | Meta R$ 1.500 | Lucro Diário 35% | Stop 15% | Payout 87%/90% | Dólar 5,8116)
+ */
+export const GEREN_EXCEL_PRESET_BANKROLL: Partial<BankrollSettings> = {
+  initialBankroll: 100,
+  currentBankrollManual: 100,
+  stopWinPercent: 35,
+  stopLossPercent: 15,
+  payoutPercent: 87,
+  dollarRate: 5.8116,
+  sorosLevels: 4,
+  targetProfit: 1400,
+};
+
+export interface GerenDailyComputedRow {
+  day: number; // 1..31
+  statusTag: "meta" | "nops" | ""; // Coluna A6:A36
+  stopLoss: number; // Coluna I (Stop Loss)
+  lossAmount: number; // Coluna J (Perca de)
+  targetProfit: number; // Coluna K (Lucro de)
+  targetEndBankroll: number; // Coluna L (Terminar com)
+  dayInitialBankroll: number | null; // Coluna N (Banca Inicial real do dia)
+  dayFinalBankroll: number | null; // Coluna O (Banca Final digitada)
+  profitBRL: number | null; // Coluna P (Lucro em R$)
+  diffFromTargetBRL: number | null; // Coluna Q (Diferença = P - K)
+  profitPercent: number | null; // Coluna R (Lucro em %)
+  profitUSD: number | null; // Coluna S (Lucro em $)
+}
+
+export function getCurrencySymbol(currency: BankrollCurrency = "BRL"): string {
+  return currency === "USD" ? "$" : "R$";
+}
+
+export function formatBankrollMoney(
+  value: number,
+  currency: BankrollCurrency = "BRL"
+): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return new Intl.NumberFormat(currency === "USD" ? "en-US" : "pt-BR", {
+    style: "currency",
+    currency,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(safe);
+}
+
+export interface GerenDailySummary {
+  currency: BankrollCurrency;
+  rows: GerenDailyComputedRow[];
+  primaryCurrentBankroll: number; // Saldo atual na moeda principal da banca
+  primaryTotalProfit: number; // Lucro total na moeda principal
+  primaryMetaDaily: number; // Meta diária na moeda principal
+  primaryStopDaily: number; // Stop diário na moeda principal
+  currentBankrollBRL: number; // O2 / E20 (em R$)
+  currentBankrollUSD: number; // S2 / E19 (em $)
+  hasFilledDays: boolean;
+  filledDaysCount: number; // E16
+  totalProfitBRL: number; // C16 (em R$)
+  totalProfitPercent: number; // C15
+  totalProfitUSD: number; // F15 (em $)
+  daysToGoal: number; // D12 / E18
+  goalReached: boolean;
+  metaDailyBRL: number; // E31 (em R$)
+  metaDailyUSD: number; // F31 (em $)
+  stopDailyBRL: number; // E32 (em R$)
+  stopDailyUSD: number; // F32 (em $)
+}
+
+/**
+ * Replica 1:1 as fórmulas das linhas 6..36 da aba "GEREN B10" (suporta moeda BRL R$ e USD $).
+ */
+export function calculateGerenDailyTable(params: {
+  initialBankroll: number;
+  goalBankroll: number;
+  dailyProfitPercent: number;
+  stopLossPercent: number;
+  dollarRate: number;
+  dailyEntries: Record<number, GerenDailyInput>;
+  totalDays?: number;
+  currency?: BankrollCurrency;
+}): GerenDailySummary {
+  const {
+    initialBankroll,
+    goalBankroll,
+    dailyProfitPercent,
+    stopLossPercent,
+    dollarRate,
+    dailyEntries,
+    totalDays = 31,
+    currency = "BRL",
+  } = params;
+
+  const isUsd = currency === "USD";
+  const safeInitial = Math.max(0, Number.isFinite(initialBankroll) ? initialBankroll : 0);
+  const safeGoal = Math.max(0, Number.isFinite(goalBankroll) ? goalBankroll : 0);
+  const dailyRate = Math.max(0, Number.isFinite(dailyProfitPercent) ? dailyProfitPercent : 0) / 100;
+  const stopRate = Math.max(0, Number.isFinite(stopLossPercent) ? stopLossPercent : 0) / 100;
+  const safeDollar = dollarRate > 0 && Number.isFinite(dollarRate) ? dollarRate : 5.5;
+
+  const rows: GerenDailyComputedRow[] = [];
+  let prevTargetEnd = safeInitial;
+  let prevFinal: number | null = null;
+  let lastFilledFinal: number | null = null;
+  let totalProfitPrimary = 0;
+  let totalProfitBRL = 0;
+  let totalProfitUSD = 0;
+  let filledDaysCount = 0;
+  let metaTagCount = 0;
+
+  for (let day = 1; day <= totalDays; day++) {
+    const entry = dailyEntries[day] ?? {};
+    const finalVal =
+      entry.finalBankroll !== undefined &&
+      entry.finalBankroll !== null &&
+      Number.isFinite(entry.finalBankroll)
+        ? entry.finalBankroll
+        : null;
+    const overrideInitial =
+      entry.initialOverride !== undefined &&
+      entry.initialOverride !== null &&
+      Number.isFinite(entry.initialOverride)
+        ? entry.initialOverride
+        : null;
+
+    let baseForProjection: number;
+    let dayInitialBankroll: number | null;
+
+    if (day === 1) {
+      baseForProjection = safeInitial;
+      dayInitialBankroll = overrideInitial ?? safeInitial;
+    } else {
+      baseForProjection = prevFinal !== null ? prevFinal : prevTargetEnd;
+      dayInitialBankroll = overrideInitial ?? prevFinal;
+    }
+
+    const targetEndBankroll = baseForProjection * dailyRate + baseForProjection;
+    const targetProfit = targetEndBankroll - baseForProjection;
+
+    const stopBase = dayInitialBankroll ?? 0;
+    const stopLoss = stopBase - stopBase * stopRate;
+    const lossAmount = stopBase - stopLoss;
+
+    let profitBRL: number | null = null;
+    let diffFromTargetBRL: number | null = null;
+    let profitPercent: number | null = null;
+    let profitUSD: number | null = null;
+
+    if (finalVal !== null) {
+      const refInitial = dayInitialBankroll ?? baseForProjection;
+      const primaryProfit = finalVal - refInitial;
+      diffFromTargetBRL = primaryProfit - targetProfit;
+      profitPercent = refInitial > 0 ? ((finalVal - refInitial) / refInitial) * 100 : 0;
+
+      if (isUsd) {
+        profitUSD = primaryProfit;
+        profitBRL = primaryProfit * safeDollar;
+      } else {
+        profitBRL = primaryProfit;
+        profitUSD = primaryProfit / safeDollar;
+      }
+
+      totalProfitPrimary += primaryProfit;
+      totalProfitBRL += profitBRL;
+      totalProfitUSD += profitUSD;
+      filledDaysCount += 1;
+      lastFilledFinal = finalVal;
+    }
+
+    const statusTag: "meta" | "nops" | "" =
+      finalVal === null ? (targetEndBankroll <= safeGoal ? "meta" : "nops") : "";
+    if (statusTag === "meta") metaTagCount += 1;
+
+    rows.push({
+      day,
+      statusTag,
+      stopLoss: Number(stopLoss.toFixed(2)),
+      lossAmount: Number(lossAmount.toFixed(2)),
+      targetProfit: Number(targetProfit.toFixed(2)),
+      targetEndBankroll: Number(targetEndBankroll.toFixed(2)),
+      dayInitialBankroll: dayInitialBankroll !== null ? Number(dayInitialBankroll.toFixed(2)) : null,
+      dayFinalBankroll: finalVal !== null ? Number(finalVal.toFixed(2)) : null,
+      profitBRL: profitBRL !== null ? Number(profitBRL.toFixed(2)) : null,
+      diffFromTargetBRL: diffFromTargetBRL !== null ? Number(diffFromTargetBRL.toFixed(2)) : null,
+      profitPercent: profitPercent !== null ? Number(profitPercent.toFixed(2)) : null,
+      profitUSD: profitUSD !== null ? Number(profitUSD.toFixed(2)) : null,
+    });
+
+    prevTargetEnd = targetEndBankroll;
+    prevFinal = finalVal;
+  }
+
+  const primaryCurrentBankroll = lastFilledFinal !== null ? lastFilledFinal : safeInitial;
+  const currentBankrollBRL = isUsd ? primaryCurrentBankroll * safeDollar : primaryCurrentBankroll;
+  const currentBankrollUSD = isUsd ? primaryCurrentBankroll : primaryCurrentBankroll / safeDollar;
+  const totalProfitPercent = safeInitial > 0 ? (totalProfitPrimary / safeInitial) * 100 : 0;
+  const goalReached = safeGoal > 0 && primaryCurrentBankroll >= safeGoal;
+
+  const daysToGoal = goalReached
+    ? 0
+    : metaTagCount >= 1
+    ? metaTagCount + 1
+    : safeGoal > primaryCurrentBankroll && dailyRate > 0
+    ? 1
+    : 0;
+
+  const primaryMetaDaily = primaryCurrentBankroll * dailyRate;
+  const metaDailyBRL = isUsd ? primaryMetaDaily * safeDollar : primaryMetaDaily;
+  const metaDailyUSD = isUsd ? primaryMetaDaily : primaryMetaDaily / safeDollar;
+
+  const primaryStopDaily = primaryCurrentBankroll * stopRate;
+  const stopDailyBRL = isUsd ? primaryStopDaily * safeDollar : primaryStopDaily;
+  const stopDailyUSD = isUsd ? primaryStopDaily : primaryStopDaily / safeDollar;
+
+  return {
+    currency,
+    rows,
+    primaryCurrentBankroll: Number(primaryCurrentBankroll.toFixed(2)),
+    primaryTotalProfit: Number(totalProfitPrimary.toFixed(2)),
+    primaryMetaDaily: Number(primaryMetaDaily.toFixed(2)),
+    primaryStopDaily: Number(primaryStopDaily.toFixed(2)),
+    currentBankrollBRL: Number(currentBankrollBRL.toFixed(2)),
+    currentBankrollUSD: Number(currentBankrollUSD.toFixed(2)),
+    hasFilledDays: filledDaysCount > 0,
+    filledDaysCount,
+    totalProfitBRL: Number(totalProfitBRL.toFixed(2)),
+    totalProfitPercent: Number(totalProfitPercent.toFixed(2)),
+    totalProfitUSD: Number(totalProfitUSD.toFixed(2)),
+    daysToGoal,
+    goalReached,
+    metaDailyBRL: Number(metaDailyBRL.toFixed(2)),
+    metaDailyUSD: Number(metaDailyUSD.toFixed(2)),
+    stopDailyBRL: Number(stopDailyBRL.toFixed(2)),
+    stopDailyUSD: Number(stopDailyUSD.toFixed(2)),
+  };
+}
+
+export interface GerenSorosLevelRow {
+  level: number; // 1..N
+  stake: number; // VALOR
+  profit: number; // LUCRO (= stake * payout)
+  cumulativeProfit: number; // LUCRO ACUMULADO
+  isProtectedHand: boolean; // Mão protegida (#A9CE91): entra apenas com o lucro da anterior
+}
+
+/**
+ * Replica 1:1 o bloco "SOROS NÍVEL 4" (C25:F30) com Soros composto verdadeiro:
+ * Entrada[k] = Entrada[k-1] + Lucro[k-1]
+ */
+export function calculateGerenSorosCompounded(
+  initialStake: number,
+  payoutPercent: number,
+  levels = 4
+): GerenSorosLevelRow[] {
+  const safeStake = Math.max(0, Number.isFinite(initialStake) ? initialStake : 0);
+  const rate = Math.max(0, Number.isFinite(payoutPercent) ? payoutPercent : 0) / 100;
+  const rows: GerenSorosLevelRow[] = [];
+
+  let stake = safeStake;
+  let cumulative = 0;
+
+  for (let lvl = 1; lvl <= Math.max(1, levels); lvl++) {
+    const profit = stake * rate;
+    cumulative += profit;
+    rows.push({
+      level: lvl,
+      stake: Number(stake.toFixed(2)),
+      profit: Number(profit.toFixed(2)),
+      cumulativeProfit: Number(cumulative.toFixed(2)),
+      isProtectedHand: false,
+    });
+    stake = stake + profit;
+  }
+
+  return rows;
+}
+
+export type ProtectedSorosMode = "5x" | "10x" | "18x";
+
+export interface GerenProtectedSorosResult {
+  mode: ProtectedSorosMode;
+  title: string;
+  rows: GerenSorosLevelRow[];
+  riskTotal: number; // Célula Y6 / J4 = SUM(1°..3° entrada)
+  finalCumulativeProfit: number;
+}
+
+/**
+ * Replica 1:1 as 3 tabelas "GERENCIAMENTO 5X", "GERENCIAMENTO 10X" e "GERENCIAMENTO 18X"
+ * presentes na coluna V:Y da aba GEREN B10 e na aba dedicada "Gerenciamento 5x, 10x, 18x".
+ *
+ * - 5x  (9 entradas):  mãos protegidas (stake = lucro anterior) nas entradas 4°, 6°, 8°
+ * - 10x (10 entradas): mãos protegidas nas entradas 5°, 7°, 9°
+ * - 18x (11 entradas): mãos protegidas nas entradas 6°, 8°, 10°
+ */
+export function calculateGerenProtectedSoros(
+  firstEntry: number,
+  payoutPercent: number,
+  mode: ProtectedSorosMode
+): GerenProtectedSorosResult {
+  const safeEntry = Math.max(0, Number.isFinite(firstEntry) ? firstEntry : 0);
+  const rate = Math.max(0, Number.isFinite(payoutPercent) ? payoutPercent : 0) / 100;
+
+  const configMap: Record<
+    ProtectedSorosMode,
+    { title: string; totalSteps: number; protectedSteps: Set<number> }
+  > = {
+    "5x": {
+      title: "GERENCIAMENTO 5X",
+      totalSteps: 9,
+      protectedSteps: new Set([4, 6, 8]),
+    },
+    "10x": {
+      title: "GERENCIAMENTO 10X",
+      totalSteps: 10,
+      protectedSteps: new Set([5, 7, 9]),
+    },
+    "18x": {
+      title: "GERENCIAMENTO 18X",
+      totalSteps: 11,
+      protectedSteps: new Set([6, 8, 10]),
+    },
+  };
+
+  const cfg = configMap[mode];
+  const rows: GerenSorosLevelRow[] = [];
+
+  let prevStake = 0;
+  let prevProfit = 0;
+  let cumulative = 0;
+
+  for (let step = 1; step <= cfg.totalSteps; step++) {
+    const isProtected = cfg.protectedSteps.has(step);
+    const stake =
+      step === 1
+        ? safeEntry
+        : isProtected
+        ? prevProfit
+        : prevStake + prevProfit;
+    const profit = stake * rate;
+    cumulative += profit;
+
+    rows.push({
+      level: step,
+      stake: Number(stake.toFixed(2)),
+      profit: Number(profit.toFixed(2)),
+      cumulativeProfit: Number(cumulative.toFixed(2)),
+      isProtectedHand: isProtected,
+    });
+
+    prevStake = stake;
+    prevProfit = profit;
+  }
+
+  // Célula Y6 / J4: =SUM(W12:W14) -> soma das 3 primeiras entradas
+  const riskTotal = rows.slice(0, 3).reduce((acc, r) => acc + r.stake, 0);
+
+  return {
+    mode,
+    title: cfg.title,
+    rows,
+    riskTotal: Number(riskTotal.toFixed(2)),
+    finalCumulativeProfit: Number(cumulative.toFixed(2)),
+  };
+}
+
+export const GEREN_STORAGE_KEY = "ai_trading_geren_sheet_v1";
+
+export function getGerenStorageKey(currency: BankrollCurrency): string {
+  return currency === "USD"
+    ? `${GEREN_STORAGE_KEY}_usd`
+    : `${GEREN_STORAGE_KEY}_brl`;
+}
+
+export function loadGerenState(currency?: BankrollCurrency): GerenSpreadsheetState {
+  const targetCurrency = currency ?? getActiveBankrollCurrency();
+  const defaults = getDefaultGerenState(targetCurrency);
+  const storage = getStorage();
+  if (!storage) return defaults;
+  try {
+    let raw = storage.getItem(getGerenStorageKey(targetCurrency));
+    if (!raw) {
+      // Migração segura de 1 única vez: só lê a chave legada se pertencia à mesma moeda
+      const legacyCurrency = readLegacyBankrollCurrency(storage) ?? "BRL";
+      if (legacyCurrency === targetCurrency) {
+        raw = storage.getItem(GEREN_STORAGE_KEY);
+      }
+    }
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<GerenSpreadsheetState>;
+    return {
+      ...defaults,
+      ...parsed,
+      dailyEntries: parsed.dailyEntries ?? {},
+      monthlyBalance:
+        Array.isArray(parsed.monthlyBalance) && parsed.monthlyBalance.length === 12
+          ? parsed.monthlyBalance
+          : createDefaultMonthlyBalance(),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveGerenState(
+  state: GerenSpreadsheetState,
+  currency?: BankrollCurrency
+): void {
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    const targetCurrency = currency ?? getActiveBankrollCurrency();
+    storage.setItem(getGerenStorageKey(targetCurrency), JSON.stringify(state));
+  } catch {}
+}
