@@ -152,16 +152,19 @@ export function auditDataQuality(
         if (deltaMs > maxGapMs) {
           const gapMinutes = Math.round(deltaMs / 60000);
           gapsDetectedCount++;
-          // Se o gap for menor que 3 dias (provável fim de semana), trata como warning; se intra-dia, anomalia
+          // Gap de fim de semana (41h–75h) ou pausa normal de sessão/rollover (até 4h, ex.: 21:30–00:00 UTC no Yahoo) seguida de velas retomadas é WARNING, não erro crítico
           const isWeekend = gapMinutes >= 2500 && gapMinutes <= 4500;
+          const isHistoricalSessionBreak =
+            !isWeekend && gapMinutes <= 240 && i < total - 1;
+          const isMinorHistoricalGap = isWeekend || isHistoricalSessionBreak;
           issues.push({
             type: "ANOMALOUS_GAP",
-            severity: isWeekend ? "WARNING" : "CRITICAL",
+            severity: isMinorHistoricalGap ? "WARNING" : "CRITICAL",
             index: i,
             datetime: c.datetime,
             description: `Gap temporal detectado no índice ${i}: ${gapMinutes} min sem dados (esperado: ${expectedMinutes} min).`,
           });
-          if (!isWeekend) {
+          if (!isMinorHistoricalGap) {
             candleHasCriticalError = true;
           }
         }

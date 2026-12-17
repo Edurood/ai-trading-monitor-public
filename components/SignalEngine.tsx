@@ -19,6 +19,7 @@ import type { MomentumAnalysisResult } from "@/lib/analysis/momentum";
 import type { SuperTrendResult } from "@/lib/analysis/supertrend";
 import type { InstitutionalZoneConfluence } from "@/lib/analysis/institutionalZones";
 import type { InstitutionalEdgeAnalysis } from "@/lib/analysis/institutionalEdge";
+import { HIGH_NOISE_CRYPTO_ASSETS, isCryptoAsset } from "@/lib/analysis/cronQualityGate";
 
 export interface SignalHeadroomContext {
   supportAtr: number | null;
@@ -157,6 +158,7 @@ export function analyzeSignal({
   headroom,
   observationIndex,
   timeframe = "M1",
+  asset,
 }: {
   trendDirection: TrendDirection;
   trendStrength: number;
@@ -186,6 +188,7 @@ export function analyzeSignal({
   headroom?: SignalHeadroomContext;
   observationIndex?: number;
   timeframe?: string;
+  asset?: string;
 }): SignalResult {
   const activeStrategy = strategyConfig ?? DEFAULT_STRATEGY_CONFIG;
   const factors = activeStrategy.factors;
@@ -1285,9 +1288,24 @@ export function analyzeSignal({
   // === GATES QUANTITATIVOS DE ALTA ASSERTIVIDADE (Regime CHOP/ADX, Micro-Caixa, Contra-Impulso, Confirmação de Vela, Anti-Chasing, Headroom S/R) ===
   if (hasFullSeriesContext) {
     if (marketRegime) {
+      const normalizedTf = String(timeframe || "").trim().toUpperCase();
+      const normalizedAsset = String(asset || "").trim().toUpperCase();
+      const isCrypto = normalizedAsset ? isCryptoAsset(normalizedAsset) : false;
+      const isStrongTrendRegime =
+        marketRegime.regime === "STRONG_TREND_UP" || marketRegime.regime === "STRONG_TREND_DOWN";
+      const isModerateTrendRegime =
+        marketRegime.regime === "MODERATE_TREND_UP" || marketRegime.regime === "MODERATE_TREND_DOWN";
+      const isEmaAlignedWithSignal =
+        (direction === "COMPRA" && marketRegime.emaAlignment === "BULLISH") ||
+        (direction === "VENDA" && marketRegime.emaAlignment === "BEARISH");
+
       if (marketRegime.isChoppy) {
         conflicts.push(
           `[REGIME CHOP]: ${marketRegime.summary} — mercado lateral ruidoso bloqueado para evitar falsos rompimentos`
+        );
+      } else if (marketRegime.choppinessIndex >= 50) {
+        conflicts.push(
+          `[REGIME CHOP]: Índice de ruído elevado (CHOP ${marketRegime.choppinessIndex.toFixed(1)} ≥ 50) — mercado sujo bloqueado`
         );
       }
       if (marketRegime.isMicroChop) {
@@ -1304,6 +1322,49 @@ export function analyzeSignal({
         conflicts.push(
           `[CONSOLIDAÇÃO]: ${marketRegime.summary} — força direcional insuficiente (ADX ${marketRegime.adx.toFixed(1)} < ${minAdxFloor})`
         );
+      }
+      if (marketRegime.adx > 50) {
+        conflicts.push(
+          `[EXAUSTÃO ADX]: ADX extremo (${marketRegime.adx.toFixed(1)} > 50) indica esticamento tardio — aguarde correção`
+        );
+      } else if (
+        marketRegime.adx >= 38 &&
+        (!isStrongTrendRegime || marketRegime.choppinessIndex >= 45 || !isEmaAlignedWithSignal)
+      ) {
+        conflicts.push(
+          `[EXAUSTÃO ADX]: ADX elevado (${marketRegime.adx.toFixed(1)} ≥ 38) sem tendência forte limpa e EMA alinhada`
+        );
+      }
+      if (
+        isModerateTrendRegime &&
+        (marketRegime.choppinessIndex >= 48 || marketRegime.adx < 22 || marketRegime.adx >= 36)
+      ) {
+        conflicts.push(
+          `[TENDÊNCIA MODERADA FRACA]: CHOP ${marketRegime.choppinessIndex.toFixed(1)} / ADX ${marketRegime.adx.toFixed(1)} fora da zona limpa`
+        );
+      }
+      if (isCrypto) {
+        if (marketRegime.choppinessIndex >= 45) {
+          conflicts.push(
+            `[CRIPTO CHOP]: ${normalizedAsset} exige mercado limpo (CHOP ${marketRegime.choppinessIndex.toFixed(1)} ≥ 45 bloqueado)`
+          );
+        }
+        if (normalizedTf === "M1") {
+          if (HIGH_NOISE_CRYPTO_ASSETS.has(normalizedAsset)) {
+            conflicts.push(
+              `[CRIPTO M1 RUIDOSO]: ${normalizedAsset} em M1 bloqueado por excesso de pavios/ruído — utilize M5/M15`
+            );
+          } else if (
+            !isStrongTrendRegime ||
+            marketRegime.choppinessIndex >= 45 ||
+            !isEmaAlignedWithSignal ||
+            marketRegime.efficiencyRatio < 0.30
+          ) {
+            conflicts.push(
+              `[CRIPTO M1 SNIPER]: ${normalizedAsset} em M1 exige Tendência Forte limpa (CHOP < 45, ER ≥ 0.30 e EMA alinhada)`
+            );
+          }
+        }
       }
       if (direction === "VENDA" && marketRegime.recentCounterImpulse === "BULLISH_IMPULSE") {
         conflicts.push(
@@ -1428,13 +1489,34 @@ export function analyzeSignal({
     ? Math.max(0, Math.min(100, Math.round((bearishScore / totalScore) * 100) - conflicts.length * 10))
     : 0;
 
+  if (hasFullSeriesContext && marketRegime) {
+    const gateConfidence =
+      masterConsensusResult && masterConsensusResult.winProbability >= 0.65
+        ? Math.max(confidence, Math.round(masterConsensusResult.winProbability * 100))
+        : confidence;
+    const isStrongTrendRegime =
+      marketRegime.regime === "STRONG_TREND_UP" || marketRegime.regime === "STRONG_TREND_DOWN";
+    const isModerateTrendRegime =
+      marketRegime.regime === "MODERATE_TREND_UP" || marketRegime.regime === "MODERATE_TREND_DOWN";
+    if (marketRegime.adx >= 38 && marketRegime.adx <= 50 && (!isStrongTrendRegime || gateConfidence < 80)) {
+      conflicts.push(
+        `[EXAUSTÃO ADX]: ADX ${marketRegime.adx.toFixed(1)} exige confiança mínima de 80% (${gateConfidence}%)`
+      );
+    }
+    if (isModerateTrendRegime && gateConfidence < 76) {
+      conflicts.push(
+        `[TENDÊNCIA MODERADA]: Confiança ${gateConfidence}% abaixo do mínimo quantitativo (76%)`
+      );
+    }
+  }
+
   // Em série real de mercado (gráfico ao vivo, backtest, screener e cron),
   // aplica piso Sniper mínimo para impedir sinais fracos/acumulados mesmo na estratégia padrão.
   const effectiveMinScore = hasFullSeriesContext
     ? Math.max(activeStrategy.minScore, 74)
     : activeStrategy.minScore;
   const effectiveMinConfidence = hasFullSeriesContext
-    ? Math.max(activeStrategy.minConfidence, 62)
+    ? Math.max(activeStrategy.minConfidence, 64)
     : activeStrategy.minConfidence;
   const effectiveMinConfirmations = hasFullSeriesContext
     ? Math.max(activeStrategy.minConfirmations, 3)

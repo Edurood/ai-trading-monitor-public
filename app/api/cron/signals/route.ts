@@ -178,7 +178,7 @@ function buildPreAlertTelegramHtml(params: {
   });
 
   return [
-    `<b>🟡 SINAL ANTECIPADO EBINEX — ENTRAR PARA PRÓXIMA VELA (${timeframe})</b>`,
+    `<b>🟡 ${item.asset} • ${direction === "CALL" ? "CALL ▲" : "PUT ▼"} (${timeframe}) — PRÉ-ALERTA EBINEX</b>`,
     `━━━━━━━━━━━━━━━━━━━`,
     `📊 <b>Ativo:</b> ${item.asset} (${timeframe})`,
     `🎯 <b>Operação:</b> <code>${dirLabel}</code>`,
@@ -207,7 +207,7 @@ function buildCancelTelegramHtml(params: {
   expectedEntryLabel: string;
 }): string {
   return [
-    `<b>⚪ PRÉ-ALERTA CANCELADO — ${params.asset} (${params.timeframe})</b>`,
+    `<b>⚪ ${params.asset} (${params.timeframe}) — PRÉ-ALERTA CANCELADO</b>`,
     `A vela das <b>${params.expectedEntryLabel}</b> não confirmou <code>${params.direction}</code> no fechamento.`,
     `🛡️ <b>NÃO ENTRAR</b> — capital protegido.`,
   ].join("\n");
@@ -271,7 +271,7 @@ function buildTelegramHtml(params: {
       : `SINAL 24/7 CONFIRMADO (${timeframe} • PRÓXIMA VELA EBINEX)`;
 
   return [
-    `<b>${emoji} ${modeHeader}</b>`,
+    `<b>${emoji} ${item.asset} • ${item.signal} (${timeframe}) — ${modeHeader}</b>`,
     `━━━━━━━━━━━━━━━━━━━`,
     `📊 <b>Ativo:</b> ${item.asset} (${timeframe})`,
     `⚡ <b>Operação:</b> <code>${item.signal}</code>`,
@@ -338,7 +338,7 @@ function buildMicroQuadrantTelegramHtml(params: {
       : null;
 
   return [
-    `<b>⚡${emoji} MICRO-QUADRANTE M15 — PRÓXIMA VELA EBINEX (M1)</b>`,
+    `<b>⚡${emoji} ${item.asset} • ${micro.signal} (M1) — MICRO-QUADRANTE M15</b>`,
     `━━━━━━━━━━━━━━━━━━━`,
     `📊 <b>Ativo:</b> ${item.asset} (M1 dentro do Quadrante M15)`,
     `🧩 <b>Setup:</b> ${micro.setupLabel}`,

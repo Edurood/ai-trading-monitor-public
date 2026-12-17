@@ -121,6 +121,7 @@ export interface BaseMarketAnalysis {
   orderedCandles: Candle[];
   consolidatedCandles: Candle[];
   timeframe: string;
+  asset?: string;
   lastIndex: number;
   lastCandle: Candle | null;
   dataQuality: ReturnType<typeof auditDataQuality>;
@@ -306,6 +307,7 @@ export function computeBaseMarketAnalysis(
     orderedCandles,
     consolidatedCandles,
     timeframe,
+    asset,
     lastIndex,
     lastCandle,
     dataQuality,
@@ -404,6 +406,7 @@ export function finalizeSnapshotForStrategy(
     headroom: base.headroom,
     observationIndex: base.lastIndex,
     timeframe: base.timeframe,
+    asset: base.asset,
   });
 
   return {
