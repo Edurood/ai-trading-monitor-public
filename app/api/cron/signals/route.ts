@@ -19,7 +19,16 @@ import {
   type PayoutFilterConfig,
   type PayoutFilterPresetId,
 } from "@/lib/analysis/payoutFilter";
-import { loadCloudPayoutFilter } from "@/lib/persistence/bankrollCloudRepository";
+import {
+  loadCloudPatternGroups,
+  loadCloudPayoutFilter,
+} from "@/lib/persistence/bankrollCloudRepository";
+import {
+  DEFAULT_PATTERN_GROUPS_CONFIG,
+  normalizePatternGroupsConfig,
+  type PatternGroupId,
+  type PatternGroupsConfig,
+} from "@/lib/analysis/patternGroups";
 import {
   buildAssetMemorySummary,
   evaluateSetupBayesianTrust,
@@ -206,6 +215,9 @@ function buildPreAlertTelegramHtml(params: {
       ? `🏛️ <b>Zona Institucional:</b> ${item.institutionalZoneSummary}`
       : null,
     `💰 <b>Valor GEREN sugerido:</b> R$ ${recommendedStakeBRL.toFixed(2)}`,
+    item.patternGroupLabel
+      ? `📐 <b>Padrão/Grupo:</b> ${item.patternGroupLabel}`
+      : null,
     `🔎 <b>Confluências:</b> ${confluencesText}`,
     `🧠 <b>IA Juíza (${judge.verdict}):</b> ${judge.rationale}`,
     `━━━━━━━━━━━━━━━━━━━`,
@@ -306,6 +318,9 @@ function buildTelegramHtml(params: {
     `🧠 <b>Confiança Bayesiana:</b> ${bayesianTrustLabel} (${bayesianWinRate.toFixed(1)}% • n=${sampleSize})`,
     `🕒 <b>Horário (UTC):</b> ${hourStatus}`,
     `🌍 <b>Filtro Macro:</b> LIVRE (Zero notícia 3 touros)`,
+    item.patternGroupLabel
+      ? `📐 <b>Padrão/Grupo:</b> ${item.patternGroupLabel}`
+      : null,
     `🔎 <b>Confluências:</b> ${confluencesText}`,
     judge ? `🤖 <b>IA Juíza (${judge.verdict}):</b> ${judge.rationale}` : null,
     `━━━━━━━━━━━━━━━━━━━`,
@@ -500,6 +515,7 @@ async function handleCronExecution(req: NextRequest) {
     recommendedStakeBRL?: number;
     dryRun?: boolean;
     payoutFilter?: Partial<PayoutFilterConfig>;
+    patternGroups?: Partial<PatternGroupsConfig> | PatternGroupId[];
     assets?: string[];
   } = {};
 
@@ -625,6 +641,35 @@ async function handleCronExecution(req: NextRequest) {
     }
   }
 
+  const queryGroups = url.searchParams.get("groups");
+  let activePatternGroups: PatternGroupsConfig = DEFAULT_PATTERN_GROUPS_CONFIG;
+  if (Array.isArray(bodyOverrides.patternGroups) && bodyOverrides.patternGroups.length > 0) {
+    activePatternGroups = normalizePatternGroupsConfig({
+      enabledGroups: bodyOverrides.patternGroups,
+    });
+  } else if (
+    bodyOverrides.patternGroups &&
+    !Array.isArray(bodyOverrides.patternGroups) &&
+    Array.isArray(bodyOverrides.patternGroups.enabledGroups)
+  ) {
+    activePatternGroups = normalizePatternGroupsConfig(bodyOverrides.patternGroups);
+  } else if (queryGroups && queryGroups.trim()) {
+    activePatternGroups = normalizePatternGroupsConfig({
+      enabledGroups: queryGroups.split(",").map((g) => g.trim() as PatternGroupId),
+    });
+  } else {
+    const { config: cloudGroups } = await loadCloudPatternGroups();
+    if (cloudGroups) {
+      activePatternGroups = cloudGroups;
+    } else if (process.env.CRON_PATTERN_GROUPS?.trim()) {
+      activePatternGroups = normalizePatternGroupsConfig({
+        enabledGroups: process.env.CRON_PATTERN_GROUPS.split(",").map(
+          (g) => g.trim() as PatternGroupId
+        ),
+      });
+    }
+  }
+
   // 1. Carrega histórico persistido para deduplicação + cooldown + aprendizado Bayesiano + lista exata de pendentes
   const historyRecords = await listAnalysisHistory({ limit: 500 });
   const persistedKeys = new Set<string>();
@@ -693,6 +738,7 @@ async function handleCronExecution(req: NextRequest) {
         bypassCache: true,
         includeCandles: true,
         cronMode: true,
+        patternGroups: activePatternGroups.enabledGroups,
       }),
     }))
   );
@@ -777,6 +823,7 @@ async function handleCronExecution(req: NextRequest) {
           chopValue: item.chopValue,
           realMacroTrend: item.realMacroTrend,
           realMacroAligned: item.realMacroAligned,
+          patternGroupId: item.patternGroupId,
         });
         if (
           preScore >= preMinScore &&
@@ -1135,6 +1182,7 @@ async function handleCronExecution(req: NextRequest) {
         chopValue: item.chopValue,
         realMacroTrend: item.realMacroTrend,
         realMacroAligned: item.realMacroAligned,
+        patternGroupId: item.patternGroupId,
       });
       if (!qualityGate.allowed) {
         bumpSkip(qualityGate.reason || "filtro_qualidade_cron");
@@ -1276,6 +1324,8 @@ async function handleCronExecution(req: NextRequest) {
           factors: {
             tier: signalTier,
             pattern: item.pattern,
+            ...(item.patternGroupId ? { patternGroupId: item.patternGroupId } : {}),
+            ...(item.patternGroupLabel ? { patternGroupLabel: item.patternGroupLabel } : {}),
             confluences: item.topConfluences,
             source: item.dataSource,
             entryPhase: item.entryPhase,
@@ -1449,6 +1499,7 @@ async function handleCronExecution(req: NextRequest) {
       assetsCount: scanAssets.length,
       summary: describePayoutFilter(activePayoutFilter),
     },
+    patternGroups: activePatternGroups.enabledGroups,
     realAssetsScanned: totalRealAssetsScanned,
     pendingSignalsAudited: totalAuditedPending,
     signalsSent: dispatched.filter((d) => d.stage !== "PRE_ALERT").length,

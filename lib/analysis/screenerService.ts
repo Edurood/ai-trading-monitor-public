@@ -28,6 +28,12 @@ import {
   getAssetMeta,
   OPEN_MARKET_ASSETS,
 } from "@/lib/market/assets";
+import {
+  DEFAULT_PATTERN_GROUPS_CONFIG,
+  evaluateSimultaneousPatternGroups,
+  normalizePatternGroupsConfig,
+  type PatternGroupId,
+} from "@/lib/analysis/patternGroups";
 import { fetchYahooFinanceCandles } from "@/lib/market/yahooFinance";
 
 export { EBINEX_PRIORITY_ASSETS };
@@ -80,6 +86,17 @@ export interface ScreenerAssetItem {
   topDownZoneValidated?: boolean;
   /** Camada 3 isolada: sinal cirúrgico de Micro-Quadrante M15 em M1 (não altera M5/M15 nem sinal padrão) */
   microQuadrantSignal?: M15QuarterMicroSignal | null;
+  /** Grupo/padrão de indicadores que disparou o sinal (ex.: CONFLUENCE_SNIPER, FIBO_POC, RSI_BOLLINGER) */
+  patternGroupId?: PatternGroupId;
+  patternGroupLabel?: string;
+  matchedPatternGroups?: Array<{
+    groupId: PatternGroupId;
+    badge: string;
+    signal: "CALL" | "PUT";
+    score: number;
+    confidence: number;
+    patternLabel: string;
+  }>;
 }
 
 export interface ScreenerScanPayload {
@@ -371,7 +388,7 @@ async function fetchRealCandlesForAsset(
 async function scanSingleAsset(
   asset: string,
   timeframe: string,
-  options: { cronMode?: boolean } = {}
+  options: { cronMode?: boolean; patternGroups?: PatternGroupId[] } = {}
 ): Promise<{ item: ScreenerAssetItem; candles: Candle[] } | null> {
   const isCronMode = Boolean(options.cronMode);
   const candleLimit = isCronMode ? 220 : 280;
@@ -399,6 +416,21 @@ async function scanSingleAsset(
     });
   }
 
+  const activePatternGroups = normalizePatternGroupsConfig(
+    options.patternGroups
+      ? { enabledGroups: options.patternGroups }
+      : DEFAULT_PATTERN_GROUPS_CONFIG
+  ).enabledGroups;
+  const closedGroupEval = evaluateSimultaneousPatternGroups(
+    closedAnalysis,
+    activePatternGroups,
+    asset
+  );
+  const closedBestMatch = closedGroupEval.bestMatch;
+  const closedPrimarySignal: "CALL" | "PUT" | "AGUARDAR" = closedBestMatch
+    ? closedBestMatch.signal
+    : "AGUARDAR";
+
   const info = getAssetInfo(asset);
   const { decimals } = getAssetMeta(asset);
   const price = Number(formingCandle?.close ?? closedCandles[closedCandles.length - 1]?.close ?? 0);
@@ -409,7 +441,7 @@ async function scanSingleAsset(
   const prelimTiming = evaluateEntryTimingWindow({
     timeframe,
     formingCandleDatetime: formingCandle?.datetime,
-    closedSignal: closedAnalysis.signal.signal,
+    closedSignal: closedPrimarySignal,
     liveSignal: "AGUARDAR",
     macroBlocked: economicRisk.shouldBlockSignals,
     macroReason: economicRisk.reason,
@@ -417,7 +449,7 @@ async function scanSingleAsset(
   const { preAlertWindowSec } = getTimingThresholds(timeframe);
   const shouldEvaluateLiveForming =
     !economicRisk.shouldBlockSignals &&
-    closedAnalysis.signal.signal === "AGUARDAR" &&
+    closedPrimarySignal === "AGUARDAR" &&
     prelimTiming.secondsRemaining <= preAlertWindowSec &&
     prelimTiming.secondsRemaining >= 10;
 
@@ -428,27 +460,59 @@ async function scanSingleAsset(
         asset,
       })
     : closedAnalysis;
+  const liveGroupEval = shouldEvaluateLiveForming
+    ? evaluateSimultaneousPatternGroups(liveAnalysis, activePatternGroups, asset)
+    : closedGroupEval;
+  const liveBestMatch = liveGroupEval.bestMatch;
+  const livePrimarySignal: "CALL" | "PUT" | "AGUARDAR" = liveBestMatch
+    ? liveBestMatch.signal
+    : "AGUARDAR";
 
   const timing = shouldEvaluateLiveForming
     ? evaluateEntryTimingWindow({
         timeframe,
         formingCandleDatetime: formingCandle?.datetime,
-        closedSignal: closedAnalysis.signal.signal,
-        liveSignal: liveAnalysis.signal.signal,
+        closedSignal: closedPrimarySignal,
+        liveSignal: livePrimarySignal,
         macroBlocked: economicRisk.shouldBlockSignals,
         macroReason: economicRisk.reason,
       })
     : prelimTiming;
 
-  const effectiveSignal = economicRisk.shouldBlockSignals ? "AGUARDAR" : closedAnalysis.signal.signal;
-  const effectiveScore = Math.min(100, Math.round(closedAnalysis.signal.score));
-  const effectiveConfidence = Math.min(100, Math.round(closedAnalysis.signal.confidence));
+  const effectiveSignal = economicRisk.shouldBlockSignals ? "AGUARDAR" : closedPrimarySignal;
+  const effectiveScore = Math.min(
+    100,
+    Math.round(
+      closedBestMatch
+        ? Math.max(closedAnalysis.signal.score, closedBestMatch.score)
+        : closedAnalysis.signal.score
+    )
+  );
+  const effectiveConfidence = Math.min(
+    100,
+    Math.round(
+      closedBestMatch
+        ? Math.max(closedAnalysis.signal.confidence, closedBestMatch.confidence)
+        : closedAnalysis.signal.confidence
+    )
+  );
+  const effectiveClassification: "FORTE" | "MODERADO" | "AGUARDAR" =
+    economicRisk.shouldBlockSignals
+      ? "AGUARDAR"
+      : effectiveSignal === "AGUARDAR"
+      ? "AGUARDAR"
+      : effectiveScore >= 80
+      ? "FORTE"
+      : closedAnalysis.signal.classification !== "AGUARDAR"
+      ? closedAnalysis.signal.classification
+      : "MODERADO";
   const isHot =
     effectiveSignal !== "AGUARDAR" &&
     !economicRisk.shouldBlockSignals &&
     effectiveScore >= 68;
 
   const primaryPattern =
+    closedBestMatch?.patternLabel ||
     closedAnalysis.candlePatterns?.[0]?.name ||
     closedAnalysis.confluences.factors?.[0] ||
     "Confluência Quantitativa";
@@ -568,15 +632,29 @@ async function scanSingleAsset(
 
   const resolvedLiveSignal: "CALL" | "PUT" | "AGUARDAR" = economicRisk.shouldBlockSignals
     ? "AGUARDAR"
-    : liveAnalysis.signal.signal !== "AGUARDAR"
-    ? liveAnalysis.signal.signal
+    : livePrimarySignal !== "AGUARDAR"
+    ? livePrimarySignal
     : "AGUARDAR";
 
   const resolvedEntryPhase: EntryTimingPhase = timing.phase;
   const resolvedEntryPhaseLabel = timing.label;
 
-  const liveFormingScore = Math.min(100, Math.round(liveAnalysis.signal.score));
-  const liveFormingConfidence = Math.min(100, Math.round(liveAnalysis.signal.confidence));
+  const liveFormingScore = Math.min(
+    100,
+    Math.round(
+      liveBestMatch
+        ? Math.max(liveAnalysis.signal.score, liveBestMatch.score)
+        : liveAnalysis.signal.score
+    )
+  );
+  const liveFormingConfidence = Math.min(
+    100,
+    Math.round(
+      liveBestMatch
+        ? Math.max(liveAnalysis.signal.confidence, liveBestMatch.confidence)
+        : liveAnalysis.signal.confidence
+    )
+  );
 
   const m5ZoneReasons =
     m5Context && effectiveCandidateDir === "CALL"
@@ -587,6 +665,7 @@ async function scanSingleAsset(
 
   const liveFormingConfluences = Array.from(
     new Set([
+      ...(liveBestMatch?.reasons || []),
       ...m5ZoneReasons,
       ...(liveAnalysis.signal.reasons || []),
       ...(liveAnalysis.confluences.factors || []),
@@ -595,11 +674,19 @@ async function scanSingleAsset(
 
   const closedReasons = Array.from(
     new Set([
+      ...(closedBestMatch?.reasons || []),
       ...m5ZoneReasons,
       ...(closedAnalysis.signal.reasons || []),
       ...(closedAnalysis.confluences.factors || []),
     ])
   ).slice(0, 5);
+
+  const activeGroupEval =
+    effectiveSignal !== "AGUARDAR"
+      ? closedGroupEval
+      : resolvedLiveSignal !== "AGUARDAR"
+      ? liveGroupEval
+      : null;
 
   const fastExp = computeFastEbinexExpiration(timeframe);
   // Em M1, aprova desde que macro M15 não esteja contra (cluster M5 é bônus, não trava que zera confirmações)
@@ -674,10 +761,14 @@ async function scanSingleAsset(
         ? "AGUARDAR"
         : isTopDownPreAlert
         ? "FORTE"
+        : liveBestMatch
+        ? liveFormingScore >= 80
+          ? "FORTE"
+          : "MODERADO"
         : liveAnalysis.signal.classification,
       liveFormingConfluences,
       formingCandleTime: formingCandle?.datetime ?? "",
-      classification: economicRisk.shouldBlockSignals ? "AGUARDAR" : closedAnalysis.signal.classification,
+      classification: effectiveClassification,
       score: effectiveScore,
       confidence: effectiveConfidence,
       confluencesCount: closedReasons.length,
@@ -711,6 +802,20 @@ async function scanSingleAsset(
       recommendedExpirationLabel: fastExp.label,
       topDownZoneValidated,
       ...(microQuadrantSignal ? { microQuadrantSignal } : {}),
+      ...(activeGroupEval?.bestMatch
+        ? {
+            patternGroupId: activeGroupEval.bestMatch.groupId,
+            patternGroupLabel: activeGroupEval.combinedLabel || activeGroupEval.bestMatch.badge,
+            matchedPatternGroups: activeGroupEval.matches.map((m) => ({
+              groupId: m.groupId,
+              badge: m.badge,
+              signal: m.signal,
+              score: m.score,
+              confidence: m.confidence,
+              patternLabel: m.patternLabel,
+            })),
+          }
+        : {}),
     },
   };
 }
@@ -737,6 +842,8 @@ export async function runLiveMarketScreener(params: {
   includeCandles?: boolean;
   /** Modo enxuto para Cron 24/7: reduz ~85% da CPU ativa na Vercel (220 velas + pula Forex no fim de semana) */
   cronMode?: boolean;
+  /** Grupos de padrões simultâneos ativados (ex.: CONFLUENCE_SNIPER, FIBO_POC, RSI_BOLLINGER, SMC_STRUCTURE) */
+  patternGroups?: PatternGroupId[];
 }): Promise<ScreenerScanPayload & { fromCache: boolean }> {
   const timeframe = (params.timeframe || "M1").toUpperCase();
   const limit = Math.min(30, Math.max(4, params.limit || 25));
@@ -744,6 +851,11 @@ export async function runLiveMarketScreener(params: {
     params.assets && params.assets.length > 0
       ? params.assets.slice(0, 30)
       : OPEN_MARKET_ASSETS.slice(0, limit);
+  const resolvedGroups = normalizePatternGroupsConfig(
+    params.patternGroups
+      ? { enabledGroups: params.patternGroups }
+      : DEFAULT_PATTERN_GROUPS_CONFIG
+  ).enabledGroups;
 
   // No fim de semana (Forex/Ouro/DXY fechados), escaneia apenas criptos 24/7 (tanto no Cron quanto no Scanner)
   const forexClosed = isForexMarketClosedUtc();
@@ -754,7 +866,7 @@ export async function runLiveMarketScreener(params: {
   const weekendCryptoOnly = forexClosed && weekendCryptoList.length > 0;
   const requestedAssets = weekendCryptoOnly ? weekendCryptoList : rawRequestedAssets;
 
-  const cacheKey = `${timeframe}:${params.cronMode ? "cron:" : ""}${requestedAssets.join(",")}`;
+  const cacheKey = `${timeframe}:${params.cronMode ? "cron:" : ""}${resolvedGroups.join("+")}:${requestedAssets.join(",")}`;
   const ttlMs = getScreenerTtlMs(timeframe);
 
   if (!params.bypassCache && !params.includeCandles) {
@@ -772,7 +884,12 @@ export async function runLiveMarketScreener(params: {
     for (let i = 0; i < requestedAssets.length; i += concurrency) {
       const chunk = requestedAssets.slice(i, i + concurrency);
       const settled = await Promise.allSettled(
-        chunk.map((a) => scanSingleAsset(a, timeframe, { cronMode: params.cronMode }))
+        chunk.map((a) =>
+          scanSingleAsset(a, timeframe, {
+            cronMode: params.cronMode,
+            patternGroups: resolvedGroups,
+          })
+        )
       );
       for (const s of settled) {
         if (s.status === "fulfilled" && s.value) {

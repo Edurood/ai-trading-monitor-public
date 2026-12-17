@@ -10,6 +10,10 @@ import {
   normalizePayoutFilterConfig,
   type PayoutFilterConfig,
 } from "@/lib/analysis/payoutFilter";
+import {
+  normalizePatternGroupsConfig,
+  type PatternGroupsConfig,
+} from "@/lib/analysis/patternGroups";
 
 /**
  * Sentinela reservada na tabela `analysis_records` (que já existe no Supabase em produção).
@@ -49,6 +53,7 @@ export interface CloudBankrollPayload {
 
 let memoryCloudState: CloudBankrollPayload | null = null;
 let memoryPayoutFilter: PayoutFilterConfig | null = null;
+let memoryPatternGroups: PatternGroupsConfig | null = null;
 let cachedSupabase: { key: string; client: SupabaseClient } | null = null;
 
 function getSupabaseAdminClient(): SupabaseClient | null {
@@ -247,12 +252,15 @@ export async function saveCloudBankrollState(
 export function clearCloudBankrollMemory(): void {
   memoryCloudState = null;
   memoryPayoutFilter = null;
+  memoryPatternGroups = null;
 }
 
-export async function loadCloudPayoutFilter(): Promise<{
-  config: PayoutFilterConfig | null;
-  isSupabaseActive: boolean;
-}> {
+async function loadCloudSentinelFactor<T>(
+  factorKey: string,
+  normalizer: (raw: unknown) => T,
+  memoryFallback: T | null,
+  onLoaded: (val: T) => void
+): Promise<{ config: T | null; isSupabaseActive: boolean }> {
   const client = getSupabaseAdminClient();
   if (client) {
     try {
@@ -267,35 +275,28 @@ export async function loadCloudPayoutFilter(): Promise<{
         const row = data[0];
         if (row?.factors && typeof row.factors === "object") {
           const factors = row.factors as Record<string, unknown>;
-          if (factors.__payoutFilter && typeof factors.__payoutFilter === "object") {
-            const normalized = normalizePayoutFilterConfig(
-              factors.__payoutFilter as Partial<PayoutFilterConfig>
-            );
-            memoryPayoutFilter = normalized;
+          if (factors[factorKey] && typeof factors[factorKey] === "object") {
+            const normalized = normalizer(factors[factorKey]);
+            onLoaded(normalized);
             return { config: normalized, isSupabaseActive: true };
           }
         }
       }
-      return { config: memoryPayoutFilter, isSupabaseActive: true };
+      return { config: memoryFallback, isSupabaseActive: true };
     } catch {}
   }
 
-  return { config: memoryPayoutFilter, isSupabaseActive: false };
+  return { config: memoryFallback, isSupabaseActive: false };
 }
 
-export async function saveCloudPayoutFilter(
-  input: Partial<PayoutFilterConfig>
+async function saveCloudSentinelFactor<T extends { updatedAt?: string }>(
+  factorKey: string,
+  normalized: T
 ): Promise<{
-  config: PayoutFilterConfig;
+  config: T;
   isPersistedToDatabase: boolean;
   dbError?: string;
 }> {
-  const normalized = normalizePayoutFilterConfig({
-    ...input,
-    updatedAt: input.updatedAt || new Date().toISOString(),
-  });
-  memoryPayoutFilter = normalized;
-
   const client = getSupabaseAdminClient();
   if (client) {
     try {
@@ -306,7 +307,12 @@ export async function saveCloudPayoutFilter(
         .order("analyzed_at", { ascending: false })
         .limit(1);
 
-      if (!selectErr && Array.isArray(existingRows) && existingRows.length > 0 && existingRows[0]?.id !== undefined) {
+      if (
+        !selectErr &&
+        Array.isArray(existingRows) &&
+        existingRows.length > 0 &&
+        existingRows[0]?.id !== undefined
+      ) {
         const existingFactors =
           existingRows[0]?.factors && typeof existingRows[0].factors === "object"
             ? (existingRows[0].factors as Record<string, unknown>)
@@ -316,7 +322,7 @@ export async function saveCloudPayoutFilter(
           .update({
             factors: {
               ...existingFactors,
-              __payoutFilter: normalized,
+              [factorKey]: normalized,
             },
           })
           .eq("id", existingRows[0].id);
@@ -336,7 +342,7 @@ export async function saveCloudPayoutFilter(
         classification: "AGUARDAR",
         score: 0,
         confidence: 0,
-        factors: { __payoutFilter: normalized },
+        factors: { [factorKey]: normalized },
         expiration: 1,
         result: null,
       });
@@ -354,4 +360,62 @@ export async function saveCloudPayoutFilter(
   }
 
   return { config: normalized, isPersistedToDatabase: false };
+}
+
+export async function loadCloudPayoutFilter(): Promise<{
+  config: PayoutFilterConfig | null;
+  isSupabaseActive: boolean;
+}> {
+  return loadCloudSentinelFactor(
+    "__payoutFilter",
+    (raw) => normalizePayoutFilterConfig(raw as Partial<PayoutFilterConfig>),
+    memoryPayoutFilter,
+    (val) => {
+      memoryPayoutFilter = val;
+    }
+  );
+}
+
+export async function saveCloudPayoutFilter(
+  input: Partial<PayoutFilterConfig>
+): Promise<{
+  config: PayoutFilterConfig;
+  isPersistedToDatabase: boolean;
+  dbError?: string;
+}> {
+  const normalized = normalizePayoutFilterConfig({
+    ...input,
+    updatedAt: input.updatedAt || new Date().toISOString(),
+  });
+  memoryPayoutFilter = normalized;
+  return saveCloudSentinelFactor("__payoutFilter", normalized);
+}
+
+export async function loadCloudPatternGroups(): Promise<{
+  config: PatternGroupsConfig | null;
+  isSupabaseActive: boolean;
+}> {
+  return loadCloudSentinelFactor(
+    "__patternGroups",
+    (raw) => normalizePatternGroupsConfig(raw as Partial<PatternGroupsConfig>),
+    memoryPatternGroups,
+    (val) => {
+      memoryPatternGroups = val;
+    }
+  );
+}
+
+export async function saveCloudPatternGroups(
+  input: Partial<PatternGroupsConfig>
+): Promise<{
+  config: PatternGroupsConfig;
+  isPersistedToDatabase: boolean;
+  dbError?: string;
+}> {
+  const normalized = normalizePatternGroupsConfig({
+    ...input,
+    updatedAt: input.updatedAt || new Date().toISOString(),
+  });
+  memoryPatternGroups = normalized;
+  return saveCloudSentinelFactor("__patternGroups", normalized);
 }

@@ -49,6 +49,7 @@ export interface CronQualityGateInput {
   chopValue?: number | null;
   realMacroTrend?: string | null;
   realMacroAligned?: boolean;
+  patternGroupId?: string | null;
 }
 
 export interface CronQualityGateResult {
@@ -94,6 +95,25 @@ export function evaluateCronSignalQuality(
   // 1. Trava universal de mercado sujo/travado (CHOP >= 50 -> 40% WR real vs 70,3% abaixo de 50)
   if (chop !== null && chop >= 50) {
     return { allowed: false, reason: "chop_elevado_mercado_sujo", isCrypto: crypto };
+  }
+
+  // 1b. Grupos especializados calibrados (RSI+Bollinger e SMC Sweep): não exigem Tendência Forte nem ADX>=22,
+  // mas mantêm trava de M1 em Cripto e CHOP limpo (<46 Cripto / <50 Forex)
+  const isSpecializedNonTrendGroup =
+    input.patternGroupId === "RSI_BOLLINGER" || input.patternGroupId === "SMC_STRUCTURE";
+  if (isSpecializedNonTrendGroup) {
+    if (crypto && tf === "M1") {
+      return { allowed: false, reason: "cripto_m1_bloqueado_ruido", isCrypto: true };
+    }
+    if (crypto && chop !== null && chop >= 46) {
+      return { allowed: false, reason: "cripto_chop_acima_45", isCrypto: true };
+    }
+    if (crypto && HIGH_NOISE_CRYPTO_ASSETS.has(input.asset.toUpperCase())) {
+      if (input.realMacroTrend && !isDirectionalMacro(input.realMacroTrend)) {
+        return { allowed: false, reason: "cripto_ruidosa_exige_macro_direcional", isCrypto: true };
+      }
+    }
+    return { allowed: true, isCrypto: crypto };
   }
 
   // 2. Regras cirúrgicas para CRIPTO (preserva Forex/DXY/XAU M1 em 77,8% e M5 em 90,9%)
