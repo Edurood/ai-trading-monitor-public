@@ -118,6 +118,16 @@ export type SignalResult = {
   targetPrice?: number;
   invalidationPrice?: number;
   candleReading?: CandleReadingSummary;
+  fourPillars?: {
+    contextMode: "TREND" | "RANGE" | "TRANSITION";
+    direction: number;
+    location: number;
+    momentum: number;
+    flow: number;
+    total: number;
+    summary: string;
+    silencedIndicators: string[];
+  };
 };
 
 function strongestPattern(
@@ -346,17 +356,31 @@ export function analyzeSignal({
   const bearishReasons: string[] = [];
   const weights = activeStrategy.weights ?? DEFAULT_STRATEGY_WEIGHTS;
   const scoringContributions: ScoringContribution[] = [];
+  const adxContextMode: "TREND" | "RANGE" | "TRANSITION" =
+    marketRegime?.contextMode ?? "TRANSITION";
+  const silencedIndicators: string[] = [];
+  const rangeTrendScale =
+    typeof observationIndex === "number" &&
+    observationIndex >= 14 &&
+    headroom !== undefined &&
+    headroom.atr > 0 &&
+    adxContextMode === "RANGE"
+      ? 0.5
+      : 1.0;
 
   if (bullishTrend) {
     const raw = trendStrength >= 70 ? 25 : trendStrength >= 50 ? 20 : 12;
-    const points = Math.round(raw * weights.trend);
+    const points = Math.round(raw * weights.trend * rangeTrendScale);
+    if (rangeTrendScale < 1) {
+      silencedIndicators.push("EMAs/Tendência reduzidas (ADX < 20)");
+    }
     bullishScore += points;
     bullishReasons.push(`Tendência de alta (+${points})`);
     scoringContributions.push({
       factor: "trend",
       dimension: "TREND",
       rawScore: raw,
-      weight: weights.trend,
+      weight: weights.trend * rangeTrendScale,
       finalScore: points,
       direction: "CALL",
       reason: `Tendência de alta (+${points})`,
@@ -364,14 +388,17 @@ export function analyzeSignal({
   }
   if (bearishTrend) {
     const raw = trendStrength >= 70 ? 25 : trendStrength >= 50 ? 20 : 12;
-    const points = Math.round(raw * weights.trend);
+    const points = Math.round(raw * weights.trend * rangeTrendScale);
+    if (rangeTrendScale < 1) {
+      silencedIndicators.push("EMAs/Tendência reduzidas (ADX < 20)");
+    }
     bearishScore += points;
     bearishReasons.push(`Tendência de baixa (+${points})`);
     scoringContributions.push({
       factor: "trend",
       dimension: "TREND",
       rawScore: raw,
-      weight: weights.trend,
+      weight: weights.trend * rangeTrendScale,
       finalScore: points,
       direction: "PUT",
       reason: `Tendência de baixa (+${points})`,
@@ -941,27 +968,69 @@ export function analyzeSignal({
     }
 
     if (institutionalEdge.bollinger.signal === "LOWER_BAND_REJECTION") {
-      const pts = 8;
-      const reason = `Rejeição na Banda Inferior de Bollinger (20, 2.0) (+${pts})`;
+      if (adxContextMode === "TREND") {
+        silencedIndicators.push("Bollinger Reversão (silenciado em ADX >= 25)");
+      } else {
+        const pts = institutionalEdge.bollinger.isHorizontalBands ? 11 : 8;
+        const reason = institutionalEdge.bollinger.isHorizontalBands
+          ? `Rejeição na Banda Inferior de Bollinger horizontal (20, 2.0) (+${pts})`
+          : `Rejeição na Banda Inferior de Bollinger (20, 2.0) (+${pts})`;
+        bullishScore += pts;
+        bullishReasons.push(reason);
+        scoringContributions.push({
+          factor: "bollingerBands",
+          dimension: "BOLLINGER_TIMING",
+          rawScore: pts,
+          weight: 1.0,
+          finalScore: pts,
+          direction: "CALL",
+          reason,
+        });
+      }
+    } else if (institutionalEdge.bollinger.signal === "UPPER_BAND_REJECTION") {
+      if (adxContextMode === "TREND") {
+        silencedIndicators.push("Bollinger Reversão (silenciado em ADX >= 25)");
+      } else {
+        const pts = institutionalEdge.bollinger.isHorizontalBands ? 11 : 8;
+        const reason = institutionalEdge.bollinger.isHorizontalBands
+          ? `Rejeição na Banda Superior de Bollinger horizontal (20, 2.0) (+${pts})`
+          : `Rejeição na Banda Superior de Bollinger (20, 2.0) (+${pts})`;
+        bearishScore += pts;
+        bearishReasons.push(reason);
+        scoringContributions.push({
+          factor: "bollingerBands",
+          dimension: "BOLLINGER_TIMING",
+          rawScore: pts,
+          weight: 1.0,
+          finalScore: pts,
+          direction: "PUT",
+          reason,
+        });
+      }
+    }
+
+    if (institutionalEdge.bollinger.squeezeBreakout === "BULLISH_BREAKOUT") {
+      const pts = 7;
+      const reason = `Explosão Pós-Compressão (Squeeze Breakout Alta BB/Keltner) (+${pts})`;
       bullishScore += pts;
       bullishReasons.push(reason);
       scoringContributions.push({
-        factor: "bollingerBands",
-        dimension: "BOLLINGER_TIMING",
+        factor: "squeezeBreakout",
+        dimension: "VOLATILITY_BREAKOUT",
         rawScore: pts,
         weight: 1.0,
         finalScore: pts,
         direction: "CALL",
         reason,
       });
-    } else if (institutionalEdge.bollinger.signal === "UPPER_BAND_REJECTION") {
-      const pts = 8;
-      const reason = `Rejeição na Banda Superior de Bollinger (20, 2.0) (+${pts})`;
+    } else if (institutionalEdge.bollinger.squeezeBreakout === "BEARISH_BREAKOUT") {
+      const pts = 7;
+      const reason = `Explosão Pós-Compressão (Squeeze Breakout Baixa BB/Keltner) (+${pts})`;
       bearishScore += pts;
       bearishReasons.push(reason);
       scoringContributions.push({
-        factor: "bollingerBands",
-        dimension: "BOLLINGER_TIMING",
+        factor: "squeezeBreakout",
+        dimension: "VOLATILITY_BREAKOUT",
         rawScore: pts,
         weight: 1.0,
         finalScore: pts,
@@ -1001,39 +1070,81 @@ export function analyzeSignal({
     }
 
     if (institutionalEdge.sessionLevels.callDefense) {
-      const pts = 6;
-      const reason = `Defesa na Mínima de Sessão (PDL/24h) (+${pts})`;
-      bullishScore += pts;
-      bullishReasons.push(reason);
-      scoringContributions.push({
-        factor: "sessionLevels",
-        dimension: "SESSION_LIQUIDITY",
-        rawScore: pts,
-        weight: 1.0,
-        finalScore: pts,
-        direction: "CALL",
-        reason,
-      });
+      if (adxContextMode === "TREND" && marketRegime?.trendDirection === "BAIXA") {
+        silencedIndicators.push("Sessão PDL contra-tendência (silenciado em ADX >= 25)");
+      } else {
+        const pts = 6;
+        const reason = `Defesa na Mínima de Sessão (PDL/24h) (+${pts})`;
+        bullishScore += pts;
+        bullishReasons.push(reason);
+        scoringContributions.push({
+          factor: "sessionLevels",
+          dimension: "SESSION_LIQUIDITY",
+          rawScore: pts,
+          weight: 1.0,
+          finalScore: pts,
+          direction: "CALL",
+          reason,
+        });
+      }
     } else if (institutionalEdge.sessionLevels.putDefense) {
-      const pts = 6;
-      const reason = `Rejeição na Máxima de Sessão (PDH/24h) (+${pts})`;
-      bearishScore += pts;
-      bearishReasons.push(reason);
-      scoringContributions.push({
-        factor: "sessionLevels",
-        dimension: "SESSION_LIQUIDITY",
-        rawScore: pts,
-        weight: 1.0,
-        finalScore: pts,
-        direction: "PUT",
-        reason,
-      });
+      if (adxContextMode === "TREND" && marketRegime?.trendDirection === "ALTA") {
+        silencedIndicators.push("Sessão PDH contra-tendência (silenciado em ADX >= 25)");
+      } else {
+        const pts = 6;
+        const reason = `Rejeição na Máxima de Sessão (PDH/24h) (+${pts})`;
+        bearishScore += pts;
+        bearishReasons.push(reason);
+        scoringContributions.push({
+          factor: "sessionLevels",
+          dimension: "SESSION_LIQUIDITY",
+          rawScore: pts,
+          weight: 1.0,
+          finalScore: pts,
+          direction: "PUT",
+          reason,
+        });
+      }
+    }
+
+    if (adxContextMode !== "TREND") {
+      if (institutionalEdge.pivotPoints?.callDefense) {
+        const pts = 5;
+        const reason = `Defesa em Pivot Point clássico (S1/S2/P) (+${pts})`;
+        bullishScore += pts;
+        bullishReasons.push(reason);
+        scoringContributions.push({
+          factor: "pivotPoints",
+          dimension: "PIVOT_POINTS",
+          rawScore: pts,
+          weight: 1.0,
+          finalScore: pts,
+          direction: "CALL",
+          reason,
+        });
+      } else if (institutionalEdge.pivotPoints?.putDefense) {
+        const pts = 5;
+        const reason = `Rejeição em Pivot Point clássico (R1/R2/P) (+${pts})`;
+        bearishScore += pts;
+        bearishReasons.push(reason);
+        scoringContributions.push({
+          factor: "pivotPoints",
+          dimension: "PIVOT_POINTS",
+          rawScore: pts,
+          weight: 1.0,
+          finalScore: pts,
+          direction: "PUT",
+          reason,
+        });
+      }
     }
   }
 
   // Confluência Quantitativa de Momentum (RSI/MACD/Divergência) e SuperTrend (com auditoria em scoringContributions)
   if (supertrend && supertrend.points.length > 0 && hasFullSeriesContext) {
-    if (supertrend.currentDirection === "UP") {
+    if (adxContextMode === "RANGE") {
+      silencedIndicators.push("SuperTrend ATR (silenciado em ADX < 20)");
+    } else if (supertrend.currentDirection === "UP") {
       const reason = "SuperTrend ATR alinhado em alta (+6)";
       bullishScore += 6;
       bullishReasons.push(reason);
@@ -1056,6 +1167,38 @@ export function analyzeSignal({
         rawScore: 6,
         weight: 1.0,
         finalScore: 6,
+        direction: "PUT",
+        reason,
+      });
+    }
+  }
+
+  if (marketRegime && hasFullSeriesContext && adxContextMode !== "RANGE") {
+    if (marketRegime.ema200Trend === "ABOVE") {
+      const pts = 5;
+      const reason = `Preço acima da EMA 200 macro (+${pts})`;
+      bullishScore += pts;
+      bullishReasons.push(reason);
+      scoringContributions.push({
+        factor: "ema200",
+        dimension: "MACRO_EMA200",
+        rawScore: pts,
+        weight: 1.0,
+        finalScore: pts,
+        direction: "CALL",
+        reason,
+      });
+    } else if (marketRegime.ema200Trend === "BELOW") {
+      const pts = 5;
+      const reason = `Preço abaixo da EMA 200 macro (+${pts})`;
+      bearishScore += pts;
+      bearishReasons.push(reason);
+      scoringContributions.push({
+        factor: "ema200",
+        dimension: "MACRO_EMA200",
+        rawScore: pts,
+        weight: 1.0,
+        finalScore: pts,
         direction: "PUT",
         reason,
       });
@@ -1093,6 +1236,38 @@ export function analyzeSignal({
       });
     }
 
+    if (adxContextMode !== "RANGE") {
+      if (momentum.rsi50Pullback === "BULLISH_RESUME") {
+        const pts = 6;
+        const reason = `RSI retomando nível 50 a favor da tendência de alta (+${pts})`;
+        bullishScore += pts;
+        bullishReasons.push(reason);
+        scoringContributions.push({
+          factor: "rsi50Pullback",
+          dimension: "RSI_50_PULLBACK",
+          rawScore: pts,
+          weight: 1.0,
+          finalScore: pts,
+          direction: "CALL",
+          reason,
+        });
+      } else if (momentum.rsi50Pullback === "BEARISH_RESUME") {
+        const pts = 6;
+        const reason = `RSI retomando nível 50 a favor da tendência de baixa (+${pts})`;
+        bearishScore += pts;
+        bearishReasons.push(reason);
+        scoringContributions.push({
+          factor: "rsi50Pullback",
+          dimension: "RSI_50_PULLBACK",
+          rawScore: pts,
+          weight: 1.0,
+          finalScore: pts,
+          direction: "PUT",
+          reason,
+        });
+      }
+    }
+
     if (momentum.divergence === "REGULAR_BULLISH" || momentum.divergence === "HIDDEN_BULLISH") {
       const reason =
         momentum.divergence === "REGULAR_BULLISH"
@@ -1127,7 +1302,65 @@ export function analyzeSignal({
       });
     }
 
-    if (momentum.priceVsVwap === "ABOVE" && (momentum.relativeVolume === null || momentum.relativeVolume >= 1.1)) {
+    if (momentum.macdDivergence === "REGULAR_BULLISH") {
+      const pts = 6;
+      const reason = `Divergência Regular de Alta no MACD (+${pts})`;
+      bullishScore += pts;
+      bullishReasons.push(reason);
+      scoringContributions.push({
+        factor: "macdDivergence",
+        dimension: "MACD_DIVERGENCE",
+        rawScore: pts,
+        weight: 1.0,
+        finalScore: pts,
+        direction: "CALL",
+        reason,
+      });
+    } else if (momentum.macdDivergence === "REGULAR_BEARISH") {
+      const pts = 6;
+      const reason = `Divergência Regular de Baixa no MACD (+${pts})`;
+      bearishScore += pts;
+      bearishReasons.push(reason);
+      scoringContributions.push({
+        factor: "macdDivergence",
+        dimension: "MACD_DIVERGENCE",
+        rawScore: pts,
+        weight: 1.0,
+        finalScore: pts,
+        direction: "PUT",
+        reason,
+      });
+    }
+
+    if (momentum.vwapTouchRejection === "BULLISH_REJECTION") {
+      const pts = 6;
+      const reason = `Toque na VWAP com rejeição compradora (+${pts})`;
+      bullishScore += pts;
+      bullishReasons.push(reason);
+      scoringContributions.push({
+        factor: "vwapTouch",
+        dimension: "VWAP_REJECTION",
+        rawScore: pts,
+        weight: 1.0,
+        finalScore: pts,
+        direction: "CALL",
+        reason,
+      });
+    } else if (momentum.vwapTouchRejection === "BEARISH_REJECTION") {
+      const pts = 6;
+      const reason = `Toque na VWAP com rejeição vendedora (+${pts})`;
+      bearishScore += pts;
+      bearishReasons.push(reason);
+      scoringContributions.push({
+        factor: "vwapTouch",
+        dimension: "VWAP_REJECTION",
+        rawScore: pts,
+        weight: 1.0,
+        finalScore: pts,
+        direction: "PUT",
+        reason,
+      });
+    } else if (momentum.priceVsVwap === "ABOVE" && (momentum.relativeVolume === null || momentum.relativeVolume >= 1.1)) {
       const reason = "Preço sustentado acima da VWAP com fluxo comprador (+4)";
       bullishScore += 4;
       bullishReasons.push(reason);
@@ -1150,6 +1383,66 @@ export function analyzeSignal({
         rawScore: 4,
         weight: 1.0,
         finalScore: 4,
+        direction: "PUT",
+        reason,
+      });
+    }
+
+    if (momentum.obvTrend === "ACCUMULATING") {
+      const pts = 4;
+      const reason = `OBV em acumulação compradora (+${pts})`;
+      bullishScore += pts;
+      bullishReasons.push(reason);
+      scoringContributions.push({
+        factor: "obvTrend",
+        dimension: "OBV_FLOW",
+        rawScore: pts,
+        weight: 1.0,
+        finalScore: pts,
+        direction: "CALL",
+        reason,
+      });
+    } else if (momentum.obvTrend === "DISTRIBUTING") {
+      const pts = 4;
+      const reason = `OBV em distribuição vendedora (+${pts})`;
+      bearishScore += pts;
+      bearishReasons.push(reason);
+      scoringContributions.push({
+        factor: "obvTrend",
+        dimension: "OBV_FLOW",
+        rawScore: pts,
+        weight: 1.0,
+        finalScore: pts,
+        direction: "PUT",
+        reason,
+      });
+    }
+
+    if (momentum.obvDivergence === "BULLISH") {
+      const pts = 5;
+      const reason = `Divergência de Acumulação no OBV (+${pts})`;
+      bullishScore += pts;
+      bullishReasons.push(reason);
+      scoringContributions.push({
+        factor: "obvDivergence",
+        dimension: "OBV_DIVERGENCE",
+        rawScore: pts,
+        weight: 1.0,
+        finalScore: pts,
+        direction: "CALL",
+        reason,
+      });
+    } else if (momentum.obvDivergence === "BEARISH") {
+      const pts = 5;
+      const reason = `Divergência de Distribuição no OBV (+${pts})`;
+      bearishScore += pts;
+      bearishReasons.push(reason);
+      scoringContributions.push({
+        factor: "obvDivergence",
+        dimension: "OBV_DIVERGENCE",
+        rawScore: pts,
+        weight: 1.0,
+        finalScore: pts,
         direction: "PUT",
         reason,
       });
@@ -1741,6 +2034,116 @@ export function analyzeSignal({
       : score
   );
 
+  // Camada 3: Placar Unificado de 4 Pilares (Direção, Localização +0.5 overlap, Momentum, Fluxo)
+  const pillarSide: "CALL" | "PUT" =
+    finalSignal === "CALL"
+      ? "CALL"
+      : finalSignal === "PUT"
+        ? "PUT"
+        : bullishScore >= bearishScore
+          ? "CALL"
+          : "PUT";
+  const isBullPillar = pillarSide === "CALL";
+
+  const dirEmaAligned = isBullPillar
+    ? trendDirection === "ALTA" ||
+      marketRegime?.emaAlignment === "BULLISH" ||
+      marketRegime?.ema200Trend === "ABOVE"
+    : trendDirection === "BAIXA" ||
+      marketRegime?.emaAlignment === "BEARISH" ||
+      marketRegime?.ema200Trend === "BELOW";
+  const dirVwapAligned = isBullPillar
+    ? momentum?.priceVsVwap === "ABOVE"
+    : momentum?.priceVsVwap === "BELOW";
+  const pillarDirection = dirEmaAligned || dirVwapAligned ? 1 : 0;
+
+  const pillarZoneHits = isBullPillar
+    ? institutionalZones?.callZoneHits ?? []
+    : institutionalZones?.putZoneHits ?? [];
+  const hasPocOrValueArea = pillarZoneHits.some((h) => /POC|VAH|VAL/i.test(h));
+  const hasFiboZone = pillarZoneHits.some((h) => /Fibo|Fib/i.test(h));
+  const hasStructuralLevel =
+    pillarZoneHits.some((h) => /DonForex|SRZ|Admiral|Girassol/i.test(h)) ||
+    (isBullPillar
+      ? Boolean(
+          institutionalEdge?.sessionLevels.callDefense ||
+            institutionalEdge?.pivotPoints?.callDefense
+        )
+      : Boolean(
+          institutionalEdge?.sessionLevels.putDefense ||
+            institutionalEdge?.pivotPoints?.putDefense
+        ));
+  const hasBollingerRange =
+    adxContextMode !== "TREND" &&
+    (isBullPillar
+      ? institutionalEdge?.bollinger.signal === "LOWER_BAND_REJECTION"
+      : institutionalEdge?.bollinger.signal === "UPPER_BAND_REJECTION");
+  const hasVwapTouch = isBullPillar
+    ? momentum?.vwapTouchRejection === "BULLISH_REJECTION"
+    : momentum?.vwapTouchRejection === "BEARISH_REJECTION";
+  const locationCount = [
+    hasPocOrValueArea,
+    hasFiboZone,
+    hasStructuralLevel,
+    hasBollingerRange,
+    hasVwapTouch,
+  ].filter(Boolean).length;
+  const pillarLocation = locationCount >= 2 ? 1.5 : locationCount === 1 ? 1 : 0;
+
+  const hasMomentumPillar = Boolean(
+    (momentum &&
+      (isBullPillar
+        ? (momentum.macdMomentum === "BULLISH" && momentum.rsi >= 50) ||
+          momentum.rsi50Pullback === "BULLISH_RESUME" ||
+          (adxContextMode === "RANGE" && momentum.rsi <= 35) ||
+          momentum.divergence === "REGULAR_BULLISH" ||
+          momentum.divergence === "HIDDEN_BULLISH" ||
+          momentum.macdDivergence === "REGULAR_BULLISH"
+        : (momentum.macdMomentum === "BEARISH" && momentum.rsi <= 50) ||
+          momentum.rsi50Pullback === "BEARISH_RESUME" ||
+          (adxContextMode === "RANGE" && momentum.rsi >= 65) ||
+          momentum.divergence === "REGULAR_BEARISH" ||
+          momentum.divergence === "HIDDEN_BEARISH" ||
+          momentum.macdDivergence === "REGULAR_BEARISH")) ||
+      (isBullPillar
+        ? institutionalEdge?.bollinger.squeezeBreakout === "BULLISH_BREAKOUT"
+        : institutionalEdge?.bollinger.squeezeBreakout === "BEARISH_BREAKOUT")
+  );
+  const pillarMomentum = hasMomentumPillar ? 1 : 0;
+
+  const hasFlowPillar = Boolean(
+    (isBullPillar
+      ? institutionalEdge?.volumeAbsorption.type === "BULLISH_ABSORPTION"
+      : institutionalEdge?.volumeAbsorption.type === "BEARISH_ABSORPTION") ||
+      (momentum &&
+        (isBullPillar
+          ? momentum.obvTrend === "ACCUMULATING" || momentum.obvDivergence === "BULLISH"
+          : momentum.obvTrend === "DISTRIBUTING" || momentum.obvDivergence === "BEARISH")) ||
+      (momentum?.relativeVolume !== null &&
+        momentum?.relativeVolume !== undefined &&
+        momentum.relativeVolume >= 1.25)
+  );
+  const pillarFlow = hasFlowPillar ? 1 : 0;
+
+  const pillarTotal = Number(
+    (pillarDirection + pillarLocation + pillarMomentum + pillarFlow).toFixed(1)
+  );
+  const uniqueSilenced = Array.from(new Set(silencedIndicators));
+  const adxLabel = marketRegime ? marketRegime.adx.toFixed(1) : "N/A";
+  const fourPillars = {
+    contextMode: adxContextMode,
+    direction: pillarDirection,
+    location: pillarLocation,
+    momentum: pillarMomentum,
+    flow: pillarFlow,
+    total: pillarTotal,
+    silencedIndicators: uniqueSilenced,
+    summary:
+      `Modo ${adxContextMode} (ADX ${adxLabel}) · Placar ${pillarTotal}/4.5 ` +
+      `[Dir ${pillarDirection}/1 | Loc ${pillarLocation}/1.5 | Mom ${pillarMomentum}/1 | Fluxo ${pillarFlow}/1]` +
+      (uniqueSilenced.length > 0 ? ` · Silenciados: ${uniqueSilenced.join("; ")}` : ""),
+  };
+
   return {
     signal: finalSignal,
     classification: finalClassification,
@@ -1770,6 +2173,7 @@ export function analyzeSignal({
     targetPrice: candleReading?.targetPrice,
     invalidationPrice: candleReading?.invalidationPrice,
     candleReading,
+    fourPillars,
     diagnostics: {
       call: callDiagnostic,
       put: putDiagnostic,

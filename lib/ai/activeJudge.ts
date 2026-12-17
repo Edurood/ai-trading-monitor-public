@@ -35,6 +35,8 @@ export interface ActiveJudgeInput {
   rsiValue?: number;
   adxValue?: number;
   chopValue?: number;
+  pillarsSummary?: string;
+  regimeSummary?: string;
   topConfluences: string[];
   bayesianTrustLabel?: string;
   historicalMemorySummary?: string;
@@ -366,6 +368,7 @@ CANDIDATO ATUAL (${stageHeading}):
 - Preço atual: ${input.price.toFixed(input.decimals)}
 - Score: ${input.score}/100 | Confiança: ${input.confidence}%
 - Macro Real (${input.realMacroTimeframe || "HTF"}): ${input.realMacroTrend || "N/A"} (Alinhado: ${input.realMacroAligned ? "SIM" : "NÃO"})
+- Contexto & Dossiê 4 Pilares (Pré-Filtrado Camada 2/3): ${input.pillarsSummary || "Não calculado"}${input.regimeSummary ? ` | Regime: ${input.regimeSummary}` : ""}
 - Zonas Institucionais (DonForex SRZ/Diagonais + Admiral H1/H4/D1 + Girassol + Fibo + Volume POC): ${input.institutionalZoneSummary || "Sem cluster"} (Famílias convergentes: ${input.institutionalClusterStrength ?? 0}/5)
 - Indicadores: RSI=${input.rsiValue ?? "N/A"} | ADX=${input.adxValue ?? "N/A"} | CHOP=${input.chopValue ?? "N/A"}
 - Confluências: ${input.topConfluences.join(" • ") || "Nenhuma"}

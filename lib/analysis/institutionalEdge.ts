@@ -30,7 +30,18 @@ export interface InstitutionalEdgeAnalysis {
     percentB: number;
     bandwidthPct: number;
     isSqueeze: boolean;
+    isHorizontalBands: boolean;
+    squeezeBreakout: "BULLISH_BREAKOUT" | "BEARISH_BREAKOUT" | "NONE";
     signal: BollingerSignalType;
+  };
+  pivotPoints: {
+    pivot: number | null;
+    r1: number | null;
+    r2: number | null;
+    s1: number | null;
+    s2: number | null;
+    callDefense: boolean;
+    putDefense: boolean;
   };
   liquiditySweep: {
     type: LiquiditySweepType;
@@ -65,7 +76,18 @@ export function analyzeInstitutionalEdge(
       percentB: 0.5,
       bandwidthPct: 0,
       isSqueeze: false,
+      isHorizontalBands: false,
+      squeezeBreakout: "NONE",
       signal: "NEUTRAL",
+    },
+    pivotPoints: {
+      pivot: null,
+      r1: null,
+      r2: null,
+      s1: null,
+      s2: null,
+      callDefense: false,
+      putDefense: false,
     },
     liquiditySweep: { type: "NONE", sweptLevel: null, description: null },
     volumeAbsorption: { type: "NONE", volumeRatio: null, description: null },
@@ -115,6 +137,36 @@ export function analyzeInstitutionalEdge(
   const keltnerUpper = middle + 1.5 * safeAtr;
   const keltnerLower = middle - 1.5 * safeAtr;
   const isSqueeze = upper < keltnerUpper && lower > keltnerLower;
+
+  // Verifica se as bandas estão horizontais (inclinação da SMA20 nos últimos 5 candles <= 0.14×ATR/barra)
+  let isHorizontalBands = false;
+  let squeezeBreakout: InstitutionalEdgeAnalysis["bollinger"]["squeezeBreakout"] = "NONE";
+  if (n >= 26) {
+    const prevMidSlice = candles.slice(-26, -6).map((c) => Number(c.close));
+    const prevMid = prevMidSlice.reduce((a, b) => a + b, 0) / prevMidSlice.length;
+    const midSlopeAtr = Math.abs(middle - prevMid) / Math.max(safeAtr * 6, 1e-9);
+    isHorizontalBands = midSlopeAtr <= 0.18;
+
+    // Explosão Pós-Compressão: se havia squeeze recente (1 a 4 barras atrás) e o candle atual rompeu a banda com corpo forte
+    let hadRecentSqueeze = false;
+    for (let offset = 1; offset <= 4; offset++) {
+      const end = n - offset;
+      const start = Math.max(0, end - 20);
+      if (end - start < 20) continue;
+      const sl = candles.slice(start, end).map((c) => Number(c.close));
+      const m = sl.reduce((a, b) => a + b, 0) / 20;
+      const sd = Math.sqrt(sl.reduce((a, b) => a + (b - m) * (b - m), 0) / 20);
+      if (m + 2 * sd < m + 1.5 * safeAtr && m - 2 * sd > m - 1.5 * safeAtr) {
+        hadRecentSqueeze = true;
+        break;
+      }
+    }
+    const body = Math.abs(close - open);
+    if (hadRecentSqueeze && body >= safeAtr * 0.75) {
+      if (close > upper && close > open) squeezeBreakout = "BULLISH_BREAKOUT";
+      else if (close < lower && close < open) squeezeBreakout = "BEARISH_BREAKOUT";
+    }
+  }
 
   let bbSignal: BollingerSignalType = "NEUTRAL";
   if (low <= lower && close > lower && (lowerWick / range >= 0.3 || close > open)) {
@@ -235,6 +287,52 @@ export function analyzeInstitutionalEdge(
     close > sessionLow &&
     close - sessionLow < safeAtr * 0.5;
 
+  // 5) PIVOT POINTS CLÁSSICOS (P, R1, R2, S1, S2) sobre o bloco anterior disponível
+  let pivotPoints: InstitutionalEdgeAnalysis["pivotPoints"] = {
+    pivot: null,
+    r1: null,
+    r2: null,
+    s1: null,
+    s2: null,
+    callDefense: false,
+    putDefense: false,
+  };
+  const pivotWindow = candles.slice(-60, -12);
+  if (pivotWindow.length >= 12) {
+    let pHigh = -Infinity;
+    let pLow = Infinity;
+    for (const c of pivotWindow) {
+      const ch = Number(c.high);
+      const cl = Number(c.low);
+      if (ch > pHigh) pHigh = ch;
+      if (cl < pLow) pLow = cl;
+    }
+    const pClose = Number(pivotWindow[pivotWindow.length - 1].close);
+    if (Number.isFinite(pHigh) && Number.isFinite(pLow) && Number.isFinite(pClose) && pHigh > pLow) {
+      const p = (pHigh + pLow + pClose) / 3;
+      const r1 = 2 * p - pLow;
+      const s1 = 2 * p - pHigh;
+      const r2 = p + (pHigh - pLow);
+      const s2 = p - (pHigh - pLow);
+      const pBand = safeAtr * 0.45;
+      const touchesS =
+        (low <= s1 + pBand && close >= s1 - pBand * 0.35) ||
+        (low <= s2 + pBand && close >= s2 - pBand * 0.35);
+      const touchesR =
+        (high >= r1 - pBand && close <= r1 + pBand * 0.35) ||
+        (high >= r2 - pBand && close <= r2 + pBand * 0.35);
+      pivotPoints = {
+        pivot: p,
+        r1,
+        r2,
+        s1,
+        s2,
+        callDefense: touchesS && (lowerWick / range >= 0.25 || close > open),
+        putDefense: touchesR && (upperWick / range >= 0.25 || close < open),
+      };
+    }
+  }
+
   const summaryParts: string[] = [];
   if (sweepDesc) summaryParts.push(sweepType === "BULLISH_SWEEP" ? "Liquidity Sweep Compra" : "Liquidity Sweep Venda");
   if (bbSignal === "LOWER_BAND_REJECTION") summaryParts.push("Rejeição Bollinger Inferior");
@@ -252,8 +350,11 @@ export function analyzeInstitutionalEdge(
       percentB: Number(percentB.toFixed(3)),
       bandwidthPct: Number(bandwidthPct.toFixed(3)),
       isSqueeze,
+      isHorizontalBands,
+      squeezeBreakout,
       signal: bbSignal,
     },
+    pivotPoints,
     liquiditySweep: {
       type: sweepType,
       sweptLevel,

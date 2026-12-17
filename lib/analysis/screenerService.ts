@@ -81,6 +81,7 @@ export interface ScreenerAssetItem {
   rsiValue?: number;
   adxValue?: number;
   chopValue?: number;
+  fourPillarsSummary?: string;
   /** Expiração rápida inteligente para Ebinex (ex.: "2–3 min (M1 dentro do M5)" ou "5 min (1 vela M5)") */
   recommendedExpirationCandles?: number;
   recommendedExpirationLabel?: string;
@@ -826,6 +827,7 @@ async function scanSingleAsset(
       rsiValue: Number(closedAnalysis.momentum.rsi.toFixed(1)),
       adxValue: Number(closedAnalysis.marketRegime.adx.toFixed(1)),
       chopValue: Number(closedAnalysis.marketRegime.choppinessIndex.toFixed(1)),
+      fourPillarsSummary: closedAnalysis.signal.fourPillars?.summary,
       recommendedExpirationCandles: fastExp.candles,
       recommendedExpirationLabel: fastExp.label,
       topDownZoneValidated,

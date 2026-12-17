@@ -36,11 +36,13 @@ export interface TriggerCandleQuality {
 export interface MomentumAnalysisResult {
   rsi: number;
   rsiZone: "OVERBOUGHT" | "OVERSOLD" | "BULLISH_ZONE" | "BEARISH_ZONE" | "NEUTRAL";
+  rsi50Pullback: "BULLISH_RESUME" | "BEARISH_RESUME" | "NONE";
   macdLine: number;
   macdSignal: number;
   macdHistogram: number;
   macdMomentum: "BULLISH" | "BEARISH" | "NEUTRAL";
   macdAccelerating: boolean;
+  macdDivergence: "REGULAR_BULLISH" | "REGULAR_BEARISH" | "NONE";
   divergence: DivergenceType;
   distanceFromEma21Atr: number; // positivo = acima da EMA21, negativo = abaixo
   isOverextendedUp: boolean; // risco de topo / chasing em CALL
@@ -49,6 +51,10 @@ export interface MomentumAnalysisResult {
   relativeVolume: number | null; // RVOL se volume real estiver disponível
   vwap: number | null;
   priceVsVwap: "ABOVE" | "BELOW" | "NEUTRAL";
+  vwapTouchRejection: "BULLISH_REJECTION" | "BEARISH_REJECTION" | "NONE";
+  obv: number | null;
+  obvTrend: "ACCUMULATING" | "DISTRIBUTING" | "NEUTRAL";
+  obvDivergence: "BULLISH" | "BEARISH" | "NONE";
 }
 
 function emaSeries(values: number[], period: number): number[] {
@@ -101,22 +107,22 @@ export function calculateWilderRSISeries(closes: number[], period = 14): number[
   return out;
 }
 
-function detectCausalDivergence(
+function detectCausalSeriesDivergence(
   highs: number[],
   lows: number[],
-  rsiSeries: number[],
-  lookback = 35
+  oscSeries: number[],
+  options: { lookback?: number; minDelta?: number; bullCeiling?: number; bearFloor?: number } = {}
 ): DivergenceType {
   const n = highs.length;
-  if (n < 20) return "NONE";
+  const lookback = options.lookback ?? 35;
+  if (n < 20 || oscSeries.length !== n) return "NONE";
   const start = Math.max(2, n - lookback);
-  // Pivôs estritamente confirmados (pelo menos 2 candles à direita até n-1)
-  const pivotLows: { idx: number; price: number; rsi: number }[] = [];
-  const pivotHighs: { idx: number; price: number; rsi: number }[] = [];
+  const pivotLows: { idx: number; price: number; val: number }[] = [];
+  const pivotHighs: { idx: number; price: number; val: number }[] = [];
 
   for (let i = start; i <= n - 3; i++) {
-    const r = rsiSeries[i];
-    if (!Number.isFinite(r)) continue;
+    const v = oscSeries[i];
+    if (!Number.isFinite(v)) continue;
     const isLow =
       lows[i] <= lows[i - 1] &&
       lows[i] <= lows[i - 2] &&
@@ -128,21 +134,21 @@ function detectCausalDivergence(
       highs[i] >= highs[i + 1] &&
       highs[i] >= highs[i + 2];
 
-    if (isLow) pivotLows.push({ idx: i, price: lows[i], rsi: r });
-    if (isHigh) pivotHighs.push({ idx: i, price: highs[i], rsi: r });
+    if (isLow) pivotLows.push({ idx: i, price: lows[i], val: v });
+    if (isHigh) pivotHighs.push({ idx: i, price: highs[i], val: v });
   }
 
-  // Checa somente divergência recente (último pivô dentro dos últimos 10 candles)
+  const minDelta = options.minDelta ?? 0;
+
   if (pivotLows.length >= 2) {
     const prev = pivotLows[pivotLows.length - 2];
     const curr = pivotLows[pivotLows.length - 1];
     if (n - 1 - curr.idx <= 10 && curr.idx - prev.idx >= 3) {
-      // Regular Bullish: Preço faz fundo mais baixo, RSI faz fundo mais alto (em região <= 45)
-      if (curr.price < prev.price && curr.rsi > prev.rsi + 2.5 && prev.rsi <= 45) {
+      const ceilingOk = options.bullCeiling === undefined || prev.val <= options.bullCeiling;
+      if (curr.price < prev.price && curr.val > prev.val + minDelta && ceilingOk) {
         return "REGULAR_BULLISH";
       }
-      // Hidden Bullish: Preço faz fundo mais alto, RSI faz fundo mais baixo (continuação de alta)
-      if (curr.price > prev.price && curr.rsi < prev.rsi - 2.5 && curr.rsi <= 55) {
+      if (curr.price > prev.price && curr.val < prev.val - minDelta && (options.bullCeiling === undefined || curr.val <= options.bullCeiling + 10)) {
         return "HIDDEN_BULLISH";
       }
     }
@@ -152,18 +158,31 @@ function detectCausalDivergence(
     const prev = pivotHighs[pivotHighs.length - 2];
     const curr = pivotHighs[pivotHighs.length - 1];
     if (n - 1 - curr.idx <= 10 && curr.idx - prev.idx >= 3) {
-      // Regular Bearish: Preço faz topo mais alto, RSI faz topo mais baixo (em região >= 55)
-      if (curr.price > prev.price && curr.rsi < prev.rsi - 2.5 && prev.rsi >= 55) {
+      const floorOk = options.bearFloor === undefined || prev.val >= options.bearFloor;
+      if (curr.price > prev.price && curr.val < prev.val - minDelta && floorOk) {
         return "REGULAR_BEARISH";
       }
-      // Hidden Bearish: Preço faz topo mais baixo, RSI faz topo mais alto (continuação de baixa)
-      if (curr.price < prev.price && curr.rsi > prev.rsi + 2.5 && curr.rsi >= 45) {
+      if (curr.price < prev.price && curr.val > prev.val + minDelta && (options.bearFloor === undefined || curr.val >= options.bearFloor - 10)) {
         return "HIDDEN_BEARISH";
       }
     }
   }
 
   return "NONE";
+}
+
+function detectCausalDivergence(
+  highs: number[],
+  lows: number[],
+  rsiSeries: number[],
+  lookback = 35
+): DivergenceType {
+  return detectCausalSeriesDivergence(highs, lows, rsiSeries, {
+    lookback,
+    minDelta: 2.5,
+    bullCeiling: 45,
+    bearFloor: 55,
+  });
 }
 
 export function analyzeMomentum(
@@ -187,11 +206,13 @@ export function analyzeMomentum(
     return {
       rsi: 50,
       rsiZone: "NEUTRAL",
+      rsi50Pullback: "NONE",
       macdLine: 0,
       macdSignal: 0,
       macdHistogram: 0,
       macdMomentum: "NEUTRAL",
       macdAccelerating: false,
+      macdDivergence: "NONE",
       divergence: "NONE",
       distanceFromEma21Atr: 0,
       isOverextendedUp: false,
@@ -200,6 +221,10 @@ export function analyzeMomentum(
       relativeVolume: null,
       vwap: null,
       priceVsVwap: "NEUTRAL",
+      vwapTouchRejection: "NONE",
+      obv: null,
+      obvTrend: "NEUTRAL",
+      obvDivergence: "NONE",
     };
   }
 
@@ -254,13 +279,29 @@ export function analyzeMomentum(
       ? "BEARISH_ZONE"
       : "NEUTRAL";
 
-  // 2. MACD (12, 26, 9)
+  // 1b. Retomada no Nível 50 do RSI em Tendência (recuo até 38–51 e retomada >= 50, ou vice-versa)
+  let rsi50Pullback: MomentumAnalysisResult["rsi50Pullback"] = "NONE";
+  if (n >= 20 && Number.isFinite(rsiSeries[n - 2])) {
+    const prevRsi = rsiSeries[n - 2];
+    const minRecent5 = Math.min(...rsiSeries.slice(-6, -1).filter(Number.isFinite));
+    const maxRecent5 = Math.max(...rsiSeries.slice(-6, -1).filter(Number.isFinite));
+    if (minRecent5 >= 37 && minRecent5 <= 51 && prevRsi <= 52 && rsi >= 50 && rsi > prevRsi + 0.8) {
+      rsi50Pullback = "BULLISH_RESUME";
+    } else if (maxRecent5 >= 49 && maxRecent5 <= 63 && prevRsi >= 48 && rsi <= 50 && rsi < prevRsi - 0.8) {
+      rsi50Pullback = "BEARISH_RESUME";
+    }
+  }
+
+  // 2. MACD (12, 26, 9) alinhado ao índice n para divergência causal
   const ema12 = emaSeries(closes, 12);
   const ema26 = emaSeries(closes, 26);
+  const macdFullSeries = new Array<number>(n).fill(NaN);
   const macdArr: number[] = [];
   for (let i = 0; i < n; i++) {
     if (Number.isFinite(ema12[i]) && Number.isFinite(ema26[i])) {
-      macdArr.push(ema12[i] - ema26[i]);
+      const m = ema12[i] - ema26[i];
+      macdFullSeries[i] = m;
+      macdArr.push(m);
     }
   }
   const signalArr = emaSeries(macdArr, 9);
@@ -286,6 +327,14 @@ export function analyzeMomentum(
   const macdAccelerating =
     (macdHistogram > 0 && macdHistogram > prevHistogram) ||
     (macdHistogram < 0 && macdHistogram < prevHistogram);
+
+  const rawMacdDiv = detectCausalSeriesDivergence(highs, lows, macdFullSeries, { lookback: 40 });
+  const macdDivergence: MomentumAnalysisResult["macdDivergence"] =
+    rawMacdDiv === "REGULAR_BULLISH"
+      ? "REGULAR_BULLISH"
+      : rawMacdDiv === "REGULAR_BEARISH"
+      ? "REGULAR_BEARISH"
+      : "NONE";
 
   // 3. Divergência causal em pivôs
   const divergence = detectCausalDivergence(highs, lows, rsiSeries);
@@ -329,10 +378,14 @@ export function analyzeMomentum(
     direction: c > o ? "ALTA" : c < o ? "BAIXA" : "DOJI",
   };
 
-  // 6. RVOL e VWAP de sessão (quando volume real estiver presente nos candles)
+  // 6. RVOL, VWAP (com detecção de toque/rejeição) e OBV (On-Balance Volume)
   let relativeVolume: number | null = null;
   let vwap: number | null = null;
   let priceVsVwap: "ABOVE" | "BELOW" | "NEUTRAL" = "NEUTRAL";
+  let vwapTouchRejection: MomentumAnalysisResult["vwapTouchRejection"] = "NONE";
+  let obv: number | null = null;
+  let obvTrend: MomentumAnalysisResult["obvTrend"] = "NEUTRAL";
+  let obvDivergence: MomentumAnalysisResult["obvDivergence"] = "NONE";
 
   if (hasRealVolume) {
     const volWindow = Math.min(20, n - 1);
@@ -343,7 +396,26 @@ export function analyzeMomentum(
       relativeVolume = Number((volumes[n - 1] / avgVol).toFixed(2));
     }
 
-    // VWAP da sessão atual (mesmo dia UTC do último candle ou últimos 48 candles)
+    // OBV (On-Balance Volume) em janela causal
+    const obvSeries = new Array<number>(n).fill(0);
+    for (let i = 1; i < n; i++) {
+      if (closes[i] > closes[i - 1]) obvSeries[i] = obvSeries[i - 1] + volumes[i];
+      else if (closes[i] < closes[i - 1]) obvSeries[i] = obvSeries[i - 1] - volumes[i];
+      else obvSeries[i] = obvSeries[i - 1];
+    }
+    obv = obvSeries[n - 1];
+    const obvEma20 = emaSeries(obvSeries, Math.min(20, n));
+    const lastObvEma = obvEma20[n - 1];
+    if (Number.isFinite(lastObvEma) && obv > lastObvEma && obv > obvSeries[Math.max(0, n - 6)]) {
+      obvTrend = "ACCUMULATING";
+    } else if (Number.isFinite(lastObvEma) && obv < lastObvEma && obv < obvSeries[Math.max(0, n - 6)]) {
+      obvTrend = "DISTRIBUTING";
+    }
+    const rawObvDiv = detectCausalSeriesDivergence(highs, lows, obvSeries, { lookback: 35 });
+    if (rawObvDiv === "REGULAR_BULLISH") obvDivergence = "BULLISH";
+    else if (rawObvDiv === "REGULAR_BEARISH") obvDivergence = "BEARISH";
+
+    // VWAP da sessão atual (mesmo dia UTC do último candle ou últimos 60 candles)
     const lastDatePrefix = (candles[n - 1].datetime || "").slice(0, 10);
     let cumPV = 0;
     let cumV = 0;
@@ -361,17 +433,26 @@ export function analyzeMomentum(
       const vwapBand = atr * 0.15;
       if (c > vwap + vwapBand) priceVsVwap = "ABOVE";
       else if (c < vwap - vwapBand) priceVsVwap = "BELOW";
+
+      const vwapTouchBand = atr * 0.4;
+      if (l <= vwap + vwapTouchBand && c > vwap && (lowerWickRatio >= 0.3 || c > o)) {
+        vwapTouchRejection = "BULLISH_REJECTION";
+      } else if (h >= vwap - vwapTouchBand && c < vwap && (upperWickRatio >= 0.3 || c < o)) {
+        vwapTouchRejection = "BEARISH_REJECTION";
+      }
     }
   }
 
   return {
     rsi,
     rsiZone,
+    rsi50Pullback,
     macdLine,
     macdSignal,
     macdHistogram,
     macdMomentum,
     macdAccelerating,
+    macdDivergence,
     divergence,
     distanceFromEma21Atr,
     isOverextendedUp,
@@ -380,5 +461,9 @@ export function analyzeMomentum(
     relativeVolume,
     vwap,
     priceVsVwap,
+    vwapTouchRejection,
+    obv,
+    obvTrend,
+    obvDivergence,
   };
 }

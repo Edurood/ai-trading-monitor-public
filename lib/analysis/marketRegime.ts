@@ -31,6 +31,9 @@ export interface MarketRegimeResult {
   ema9: number | null;
   ema21: number | null;
   ema50: number | null;
+  ema200: number | null;
+  ema200Trend: "ABOVE" | "BELOW" | "NEUTRAL";
+  contextMode: "TREND" | "RANGE" | "TRANSITION";
   emaAlignment: "BULLISH" | "BEARISH" | "MIXED";
   ema21SlopeAtr: number; // inclinação da EMA21 em múltiplos de ATR
   atr: number;
@@ -83,6 +86,9 @@ export function analyzeMarketRegime(
       ema9: null,
       ema21: null,
       ema50: null,
+      ema200: null,
+      ema200Trend: "NEUTRAL",
+      contextMode: "RANGE",
       emaAlignment: "MIXED",
       ema21SlopeAtr: 0,
       atr: 0,
@@ -206,14 +212,24 @@ export function analyzeMarketRegime(
   }
   const efficiencyRatio = pathLength > 0 ? Math.min(1, netChange / pathLength) : 0;
 
-  // 5. EMAs 9, 21, 50 e inclinação da EMA21 normalizada pelo ATR
+  // 5. EMAs 9, 21, 50, 200 e inclinação da EMA21 normalizada pelo ATR
   const ema9Series = computeEMASeries(closes, 9);
   const ema21Series = computeEMASeries(closes, 21);
   const ema50Series = computeEMASeries(closes, 50);
+  const ema200Series = computeEMASeries(closes, 200);
 
   const ema9 = ema9Series.length ? ema9Series[n - 1] : null;
   const ema21 = ema21Series.length ? ema21Series[n - 1] : null;
   const ema50 = ema50Series.length ? ema50Series[n - 1] : null;
+  const ema200 = ema200Series.length && Number.isFinite(ema200Series[n - 1]) ? ema200Series[n - 1] : null;
+  const ema200Trend: "ABOVE" | "BELOW" | "NEUTRAL" =
+    ema200 === null
+      ? "NEUTRAL"
+      : closes[n - 1] > ema200
+      ? "ABOVE"
+      : closes[n - 1] < ema200
+      ? "BELOW"
+      : "NEUTRAL";
 
   let ema21SlopeAtr = 0;
   if (ema21 !== null && atr > 0 && n >= 26) {
@@ -353,6 +369,8 @@ export function analyzeMarketRegime(
     regime === "MODERATE_TREND_DOWN";
   const isChoppy = regime === "CHOPPY_NOISE" || regime === "VOLATILE_CHAOS";
   const isRanging = regime === "RANGING";
+  const contextMode: "TREND" | "RANGE" | "TRANSITION" =
+    adx >= 25 && !isChoppy ? "TREND" : adx < 20 ? "RANGE" : "TRANSITION";
 
   const summary =
     regime === "STRONG_TREND_UP"
@@ -379,6 +397,9 @@ export function analyzeMarketRegime(
     ema9,
     ema21,
     ema50,
+    ema200,
+    ema200Trend,
+    contextMode,
     emaAlignment,
     ema21SlopeAtr: Number(ema21SlopeAtr.toFixed(3)),
     atr,

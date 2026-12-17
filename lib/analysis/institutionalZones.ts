@@ -274,7 +274,7 @@ export function analyzeInstitutionalZones(
     (Math.max(fibo.swingHigh.index, fibo.swingLow.index) >= recentWindow.length - 65 ||
       fibo.rejectionDetected);
 
-  if (fibo && hasFiboPocket && fiboPivotIsRecent) {
+  if (fibo && hasFiboPocket && fiboPivotIsRecent && fibo.isValidSwing !== false) {
     const gpMin = fibo.goldenPocket.min;
     const gpMax = fibo.goldenPocket.max;
     const inOrTouchingPocket =

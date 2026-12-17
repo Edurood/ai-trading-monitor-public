@@ -193,11 +193,46 @@ export function calculateMartingaleTable(
 
 export const BANCA_STORAGE_KEY = "ai_trading_banca_settings";
 export const BANCA_ACTIVE_CURRENCY_KEY = "ai_trading_banca_active_currency_v1";
+export const BANCA_PROFILES_STORAGE_KEY = "ai_trading_banca_profiles_v1";
+export const BANCA_ACTIVE_PROFILE_KEY = "ai_trading_banca_active_profile_v1";
+export const DEFAULT_BANKROLL_PROFILE_ID = "default";
 
-export function getBankrollStorageKey(currency: BankrollCurrency): string {
-  return currency === "USD"
-    ? `${BANCA_STORAGE_KEY}_usd`
-    : `${BANCA_STORAGE_KEY}_brl`;
+export interface BankrollProfileMeta {
+  id: string;
+  name: string;
+  platform?: string;
+  createdAt: string;
+}
+
+export const DEFAULT_BANKROLL_PROFILE: BankrollProfileMeta = {
+  id: DEFAULT_BANKROLL_PROFILE_ID,
+  name: "Banca Principal",
+  platform: "Ebinex",
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
+
+function sanitizeProfileId(profileId?: string | null): string {
+  const raw = (profileId || "").trim();
+  if (!raw || raw === DEFAULT_BANKROLL_PROFILE_ID) return DEFAULT_BANKROLL_PROFILE_ID;
+  return raw.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+function getProfileKeySuffix(profileId?: string | null): string {
+  const safeId = sanitizeProfileId(profileId);
+  return safeId === DEFAULT_BANKROLL_PROFILE_ID ? "" : `__p_${safeId}`;
+}
+
+export function getActiveCurrencyStorageKey(profileId?: string | null): string {
+  return `${BANCA_ACTIVE_CURRENCY_KEY}${getProfileKeySuffix(profileId)}`;
+}
+
+export function getBankrollStorageKey(
+  currency: BankrollCurrency,
+  profileId?: string | null
+): string {
+  const base =
+    currency === "USD" ? `${BANCA_STORAGE_KEY}_usd` : `${BANCA_STORAGE_KEY}_brl`;
+  return `${base}${getProfileKeySuffix(profileId)}`;
 }
 
 function getStorage(): Storage | null {
@@ -220,6 +255,60 @@ function notifyListeners() {
   });
 }
 
+export function loadBankrollProfiles(): BankrollProfileMeta[] {
+  const storage = getStorage();
+  if (!storage) return [DEFAULT_BANKROLL_PROFILE];
+  try {
+    const raw = storage.getItem(BANCA_PROFILES_STORAGE_KEY);
+    if (!raw) return [DEFAULT_BANKROLL_PROFILE];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return [DEFAULT_BANKROLL_PROFILE];
+    }
+    const valid = parsed.filter(
+      (item): item is BankrollProfileMeta =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof item.id === "string" &&
+        item.id.trim().length > 0 &&
+        typeof item.name === "string" &&
+        item.name.trim().length > 0
+    );
+    return valid.length > 0 ? valid : [DEFAULT_BANKROLL_PROFILE];
+  } catch {
+    return [DEFAULT_BANKROLL_PROFILE];
+  }
+}
+
+export function saveBankrollProfiles(profiles: BankrollProfileMeta[]): void {
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    const normalized = profiles.length > 0 ? profiles : [DEFAULT_BANKROLL_PROFILE];
+    storage.setItem(BANCA_PROFILES_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {}
+}
+
+export function getActiveBankrollProfileId(): string {
+  const storage = getStorage();
+  if (!storage) return DEFAULT_BANKROLL_PROFILE_ID;
+  try {
+    const saved = storage.getItem(BANCA_ACTIVE_PROFILE_KEY);
+    if (!saved) return DEFAULT_BANKROLL_PROFILE_ID;
+    const profiles = loadBankrollProfiles();
+    if (profiles.some((p) => p.id === saved)) return saved;
+    return profiles[0]?.id ?? DEFAULT_BANKROLL_PROFILE_ID;
+  } catch {
+    return DEFAULT_BANKROLL_PROFILE_ID;
+  }
+}
+
+export function getActiveBankrollProfile(): BankrollProfileMeta {
+  const id = getActiveBankrollProfileId();
+  const profiles = loadBankrollProfiles();
+  return profiles.find((p) => p.id === id) ?? profiles[0] ?? DEFAULT_BANKROLL_PROFILE;
+}
+
 function readLegacyBankrollCurrency(storage: Storage): BankrollCurrency | null {
   try {
     const raw = storage.getItem(BANCA_STORAGE_KEY);
@@ -231,14 +320,18 @@ function readLegacyBankrollCurrency(storage: Storage): BankrollCurrency | null {
   }
 }
 
-export function getActiveBankrollCurrency(): BankrollCurrency {
+export function getActiveBankrollCurrency(profileId?: string | null): BankrollCurrency {
   const storage = getStorage();
   if (!storage) return "BRL";
   try {
-    const saved = storage.getItem(BANCA_ACTIVE_CURRENCY_KEY);
+    const targetProfile = sanitizeProfileId(profileId ?? getActiveBankrollProfileId());
+    const saved = storage.getItem(getActiveCurrencyStorageKey(targetProfile));
     if (saved === "USD" || saved === "BRL") return saved;
-    const legacy = readLegacyBankrollCurrency(storage);
-    return legacy ?? "BRL";
+    if (targetProfile === DEFAULT_BANKROLL_PROFILE_ID) {
+      const legacy = readLegacyBankrollCurrency(storage);
+      return legacy ?? "BRL";
+    }
+    return "BRL";
   } catch {
     return "BRL";
   }
@@ -248,10 +341,12 @@ export function subscribeBankroll(listener: () => void): () => void {
   listeners.add(listener);
   const onStorage = (event: StorageEvent) => {
     if (
+      !event.key ||
       event.key === BANCA_STORAGE_KEY ||
-      event.key === BANCA_ACTIVE_CURRENCY_KEY ||
-      event.key === getBankrollStorageKey("BRL") ||
-      event.key === getBankrollStorageKey("USD")
+      event.key.startsWith(`${BANCA_ACTIVE_CURRENCY_KEY}`) ||
+      event.key.startsWith(`${BANCA_STORAGE_KEY}_`) ||
+      event.key === BANCA_PROFILES_STORAGE_KEY ||
+      event.key === BANCA_ACTIVE_PROFILE_KEY
     ) {
       cachedCacheKey = null;
       listener();
@@ -272,13 +367,15 @@ let cachedSettings: BankrollSettings = DEFAULT_BANKROLL_SETTINGS;
 let cachedCacheKey: string | null = null;
 
 export function loadBankrollSettingsForCurrency(
-  currency: BankrollCurrency
+  currency: BankrollCurrency,
+  profileId?: string | null
 ): BankrollSettings {
+  const targetProfile = sanitizeProfileId(profileId ?? getActiveBankrollProfileId());
   const defaults = getDefaultBankrollSettings(currency);
   const storage = getStorage();
   if (!storage) return defaults;
   try {
-    const perCurrencyRaw = storage.getItem(getBankrollStorageKey(currency));
+    const perCurrencyRaw = storage.getItem(getBankrollStorageKey(currency, targetProfile));
     if (perCurrencyRaw) {
       return {
         ...defaults,
@@ -286,18 +383,20 @@ export function loadBankrollSettingsForCurrency(
         currency,
       };
     }
-    // Migração segura de 1 única vez: só aproveita a chave legada se ela pertencia à MESMA moeda
-    const legacyRaw = storage.getItem(BANCA_STORAGE_KEY);
-    if (legacyRaw) {
-      const legacyParsed = JSON.parse(legacyRaw) as Partial<BankrollSettings>;
-      const legacyCurrency: BankrollCurrency =
-        legacyParsed.currency === "USD" ? "USD" : "BRL";
-      if (legacyCurrency === currency) {
-        return {
-          ...defaults,
-          ...legacyParsed,
-          currency,
-        };
+    // Migração segura de 1 única vez apenas para a banca principal ("default")
+    if (targetProfile === DEFAULT_BANKROLL_PROFILE_ID) {
+      const legacyRaw = storage.getItem(BANCA_STORAGE_KEY);
+      if (legacyRaw) {
+        const legacyParsed = JSON.parse(legacyRaw) as Partial<BankrollSettings>;
+        const legacyCurrency: BankrollCurrency =
+          legacyParsed.currency === "USD" ? "USD" : "BRL";
+        if (legacyCurrency === currency) {
+          return {
+            ...defaults,
+            ...legacyParsed,
+            currency,
+          };
+        }
       }
     }
     return defaults;
@@ -310,13 +409,19 @@ export function getBankrollSnapshot(): BankrollSettings {
   const storage = getStorage();
   if (!storage) return DEFAULT_BANKROLL_SETTINGS;
   try {
-    const activeCurrency = getActiveBankrollCurrency();
-    const perCurrencyRaw = storage.getItem(getBankrollStorageKey(activeCurrency));
-    const legacyRaw = perCurrencyRaw ? null : storage.getItem(BANCA_STORAGE_KEY);
-    const cacheKey = `${activeCurrency}::${perCurrencyRaw ?? ""}::${legacyRaw ?? ""}`;
+    const activeProfileId = getActiveBankrollProfileId();
+    const activeCurrency = getActiveBankrollCurrency(activeProfileId);
+    const perCurrencyRaw = storage.getItem(
+      getBankrollStorageKey(activeCurrency, activeProfileId)
+    );
+    const legacyRaw =
+      !perCurrencyRaw && activeProfileId === DEFAULT_BANKROLL_PROFILE_ID
+        ? storage.getItem(BANCA_STORAGE_KEY)
+        : null;
+    const cacheKey = `${activeProfileId}::${activeCurrency}::${perCurrencyRaw ?? ""}::${legacyRaw ?? ""}`;
     if (cacheKey !== cachedCacheKey) {
       cachedCacheKey = cacheKey;
-      cachedSettings = loadBankrollSettingsForCurrency(activeCurrency);
+      cachedSettings = loadBankrollSettingsForCurrency(activeCurrency, activeProfileId);
     }
     return cachedSettings;
   } catch {
@@ -337,63 +442,212 @@ export function notifyBankrollExternalSync(): void {
   notifyListeners();
 }
 
-export function loadBankrollSettings(currency?: BankrollCurrency): BankrollSettings {
-  if (currency) return loadBankrollSettingsForCurrency(currency);
+export function loadBankrollSettings(
+  currency?: BankrollCurrency,
+  profileId?: string | null
+): BankrollSettings {
+  if (currency) return loadBankrollSettingsForCurrency(currency, profileId);
+  if (profileId) {
+    return loadBankrollSettingsForCurrency(getActiveBankrollCurrency(profileId), profileId);
+  }
   return getBankrollSnapshot();
 }
 
-export function saveBankrollSettings(settings: BankrollSettings): void {
+export function saveBankrollSettings(
+  settings: BankrollSettings,
+  profileId?: string | null
+): void {
   const storage = getStorage();
   if (!storage) return;
   try {
+    const targetProfile = sanitizeProfileId(profileId ?? getActiveBankrollProfileId());
     const targetCurrency: BankrollCurrency =
       settings.currency === "USD" || settings.currency === "BRL"
         ? settings.currency
-        : getActiveBankrollCurrency();
+        : getActiveBankrollCurrency(targetProfile);
     const normalized: BankrollSettings = {
       ...getDefaultBankrollSettings(targetCurrency),
       ...settings,
       currency: targetCurrency,
     };
     const raw = JSON.stringify(normalized);
-    storage.setItem(getBankrollStorageKey(targetCurrency), raw);
-    storage.setItem(BANCA_ACTIVE_CURRENCY_KEY, targetCurrency);
-    cachedCacheKey = `${targetCurrency}::${raw}::`;
-    cachedSettings = normalized;
-    notifyListeners();
+    storage.setItem(getBankrollStorageKey(targetCurrency, targetProfile), raw);
+    storage.setItem(getActiveCurrencyStorageKey(targetProfile), targetCurrency);
+    if (targetProfile === getActiveBankrollProfileId()) {
+      cachedCacheKey = `${targetProfile}::${targetCurrency}::${raw}::`;
+      cachedSettings = normalized;
+      notifyListeners();
+    }
   } catch {}
 }
 
 /**
  * Alterna entre a carteira independente em Real (BRL) e a carteira independente em Dólar (USD)
- * sem converter nem sobrescrever os valores da outra moeda.
+ * dentro da banca ativa sem converter nem sobrescrever os valores da outra moeda.
  */
 export function switchBankrollCurrency(
-  nextCurrency: BankrollCurrency
+  nextCurrency: BankrollCurrency,
+  profileId?: string | null
 ): BankrollSettings {
   const storage = getStorage();
   if (!storage) return getDefaultBankrollSettings(nextCurrency);
   try {
-    const currentCurrency = getActiveBankrollCurrency();
-    // Garante que a carteira atual fique persistida na sua própria chave antes de trocar
-    if (!storage.getItem(getBankrollStorageKey(currentCurrency))) {
-      const currentData = loadBankrollSettingsForCurrency(currentCurrency);
+    const targetProfile = sanitizeProfileId(profileId ?? getActiveBankrollProfileId());
+    const currentCurrency = getActiveBankrollCurrency(targetProfile);
+    if (!storage.getItem(getBankrollStorageKey(currentCurrency, targetProfile))) {
+      const currentData = loadBankrollSettingsForCurrency(currentCurrency, targetProfile);
       storage.setItem(
-        getBankrollStorageKey(currentCurrency),
+        getBankrollStorageKey(currentCurrency, targetProfile),
         JSON.stringify(currentData)
       );
     }
-    storage.setItem(BANCA_ACTIVE_CURRENCY_KEY, nextCurrency);
-    const nextSettings = loadBankrollSettingsForCurrency(nextCurrency);
-    const raw = storage.getItem(getBankrollStorageKey(nextCurrency)) ?? "";
-    const legacyRaw = raw ? "" : storage.getItem(BANCA_STORAGE_KEY) ?? "";
-    cachedCacheKey = `${nextCurrency}::${raw}::${legacyRaw}`;
-    cachedSettings = nextSettings;
-    notifyListeners();
+    storage.setItem(getActiveCurrencyStorageKey(targetProfile), nextCurrency);
+    const nextSettings = loadBankrollSettingsForCurrency(nextCurrency, targetProfile);
+    if (targetProfile === getActiveBankrollProfileId()) {
+      cachedCacheKey = null;
+      cachedSettings = nextSettings;
+      notifyListeners();
+    }
     return nextSettings;
   } catch {
     return getDefaultBankrollSettings(nextCurrency);
   }
+}
+
+export function switchBankrollProfile(profileId: string): BankrollProfileMeta {
+  const profiles = loadBankrollProfiles();
+  const target = profiles.find((p) => p.id === profileId) ?? profiles[0] ?? DEFAULT_BANKROLL_PROFILE;
+  const storage = getStorage();
+  if (storage) {
+    try {
+      storage.setItem(BANCA_ACTIVE_PROFILE_KEY, target.id);
+    } catch {}
+  }
+  cachedCacheKey = null;
+  notifyListeners();
+  return target;
+}
+
+export function createBankrollProfile(params: {
+  name: string;
+  platform?: string;
+  currency?: BankrollCurrency;
+  initialBankroll?: number;
+}): BankrollProfileMeta {
+  const trimmedName = params.name.trim().slice(0, 48) || "Nova Banca";
+  const trimmedPlatform = params.platform?.trim().slice(0, 32) || undefined;
+  const currency: BankrollCurrency = params.currency === "USD" ? "USD" : "BRL";
+  const slug = trimmedName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 18) || "banca";
+  const id = `${slug}_${Date.now().toString(36)}`;
+
+  const profile: BankrollProfileMeta = {
+    id,
+    name: trimmedName,
+    platform: trimmedPlatform,
+    createdAt: new Date().toISOString(),
+  };
+
+  const existing = loadBankrollProfiles();
+  saveBankrollProfiles([...existing, profile]);
+
+  const defaults = getDefaultBankrollSettings(currency);
+  const safeInitial =
+    typeof params.initialBankroll === "number" &&
+    Number.isFinite(params.initialBankroll) &&
+    params.initialBankroll > 0
+      ? params.initialBankroll
+      : defaults.initialBankroll;
+
+  const storage = getStorage();
+  if (storage) {
+    try {
+      storage.setItem(getActiveCurrencyStorageKey(id), currency);
+      storage.setItem(
+        getBankrollStorageKey(currency, id),
+        JSON.stringify({
+          ...defaults,
+          currency,
+          initialBankroll: safeInitial,
+          currentBankrollManual: safeInitial,
+          fixedEntryValue: Number(Math.max(1, safeInitial * (defaults.entryPercent / 100)).toFixed(2)),
+        })
+      );
+      const otherCurrency: BankrollCurrency = currency === "USD" ? "BRL" : "USD";
+      storage.setItem(
+        getBankrollStorageKey(otherCurrency, id),
+        JSON.stringify(getDefaultBankrollSettings(otherCurrency))
+      );
+      storage.setItem(
+        getGerenStorageKey(currency, id),
+        JSON.stringify({
+          ...getDefaultGerenState(currency),
+          goalBankroll: Number((safeInitial * 2).toFixed(2)),
+        })
+      );
+      storage.setItem(
+        getGerenStorageKey(otherCurrency, id),
+        JSON.stringify(getDefaultGerenState(otherCurrency))
+      );
+    } catch {}
+  }
+
+  return switchBankrollProfile(id);
+}
+
+export function renameBankrollProfile(
+  profileId: string,
+  nextName: string,
+  nextPlatform?: string
+): BankrollProfileMeta[] {
+  const trimmed = nextName.trim().slice(0, 48);
+  const profiles = loadBankrollProfiles();
+  if (!trimmed) return profiles;
+  const updated = profiles.map((p) =>
+    p.id === profileId
+      ? {
+          ...p,
+          name: trimmed,
+          platform: nextPlatform !== undefined ? nextPlatform.trim().slice(0, 32) || undefined : p.platform,
+        }
+      : p
+  );
+  saveBankrollProfiles(updated);
+  cachedCacheKey = null;
+  notifyListeners();
+  return updated;
+}
+
+export function deleteBankrollProfile(profileId: string): BankrollProfileMeta[] {
+  const profiles = loadBankrollProfiles();
+  if (profiles.length <= 1) return profiles;
+  const filtered = profiles.filter((p) => p.id !== profileId);
+  if (filtered.length === 0) return profiles;
+
+  saveBankrollProfiles(filtered);
+  const storage = getStorage();
+  if (storage && profileId !== DEFAULT_BANKROLL_PROFILE_ID) {
+    try {
+      storage.removeItem(getActiveCurrencyStorageKey(profileId));
+      storage.removeItem(getBankrollStorageKey("BRL", profileId));
+      storage.removeItem(getBankrollStorageKey("USD", profileId));
+      storage.removeItem(getGerenStorageKey("BRL", profileId));
+      storage.removeItem(getGerenStorageKey("USD", profileId));
+      storage.removeItem(`ai_trading_real_trades_v1_brl${getProfileKeySuffix(profileId)}`);
+      storage.removeItem(`ai_trading_real_trades_v1_usd${getProfileKeySuffix(profileId)}`);
+    } catch {}
+  }
+
+  if (getActiveBankrollProfileId() === profileId) {
+    switchBankrollProfile(filtered[0].id);
+  } else {
+    cachedCacheKey = null;
+    notifyListeners();
+  }
+  return filtered;
 }
 
 /* ============================================================================
@@ -857,20 +1111,27 @@ export function calculateGerenProtectedSoros(
 
 export const GEREN_STORAGE_KEY = "ai_trading_geren_sheet_v1";
 
-export function getGerenStorageKey(currency: BankrollCurrency): string {
-  return currency === "USD"
-    ? `${GEREN_STORAGE_KEY}_usd`
-    : `${GEREN_STORAGE_KEY}_brl`;
+export function getGerenStorageKey(
+  currency: BankrollCurrency,
+  profileId?: string | null
+): string {
+  const base =
+    currency === "USD" ? `${GEREN_STORAGE_KEY}_usd` : `${GEREN_STORAGE_KEY}_brl`;
+  return `${base}${getProfileKeySuffix(profileId)}`;
 }
 
-export function loadGerenState(currency?: BankrollCurrency): GerenSpreadsheetState {
-  const targetCurrency = currency ?? getActiveBankrollCurrency();
+export function loadGerenState(
+  currency?: BankrollCurrency,
+  profileId?: string | null
+): GerenSpreadsheetState {
+  const targetProfile = sanitizeProfileId(profileId ?? getActiveBankrollProfileId());
+  const targetCurrency = currency ?? getActiveBankrollCurrency(targetProfile);
   const defaults = getDefaultGerenState(targetCurrency);
   const storage = getStorage();
   if (!storage) return defaults;
   try {
-    let raw = storage.getItem(getGerenStorageKey(targetCurrency));
-    if (!raw) {
+    let raw = storage.getItem(getGerenStorageKey(targetCurrency, targetProfile));
+    if (!raw && targetProfile === DEFAULT_BANKROLL_PROFILE_ID) {
       // Migração segura de 1 única vez: só lê a chave legada se pertencia à mesma moeda
       const legacyCurrency = readLegacyBankrollCurrency(storage) ?? "BRL";
       if (legacyCurrency === targetCurrency) {
@@ -895,12 +1156,17 @@ export function loadGerenState(currency?: BankrollCurrency): GerenSpreadsheetSta
 
 export function saveGerenState(
   state: GerenSpreadsheetState,
-  currency?: BankrollCurrency
+  currency?: BankrollCurrency,
+  profileId?: string | null
 ): void {
   const storage = getStorage();
   if (!storage) return;
   try {
-    const targetCurrency = currency ?? getActiveBankrollCurrency();
-    storage.setItem(getGerenStorageKey(targetCurrency), JSON.stringify(state));
+    const targetProfile = sanitizeProfileId(profileId ?? getActiveBankrollProfileId());
+    const targetCurrency = currency ?? getActiveBankrollCurrency(targetProfile);
+    storage.setItem(
+      getGerenStorageKey(targetCurrency, targetProfile),
+      JSON.stringify(state)
+    );
   } catch {}
 }

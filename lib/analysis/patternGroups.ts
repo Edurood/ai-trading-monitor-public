@@ -7,19 +7,28 @@ export type BuiltinPatternGroupId =
   | "CONFLUENCE_SNIPER"
   | "FIBO_POC"
   | "RSI_BOLLINGER"
-  | "SMC_STRUCTURE";
+  | "SMC_STRUCTURE"
+  | "TREND_PULLBACK_PRO"
+  | "INSTITUTIONAL_DEFENSE"
+  | "SQUEEZE_BREAKOUT";
 
 export type PatternGroupId = BuiltinPatternGroupId | (string & {});
 
 export type SelectableIndicatorId =
   | "BOLLINGER_REJECTION"
   | "RSI_EXTREME"
+  | "RSI_50_PULLBACK"
   | "SMC_SWEEP"
   | "DONFOREX_ZONES"
   | "FIBO_GOLDEN"
   | "VOLUME_POC"
+  | "PIVOT_POINTS"
   | "SUPERTREND"
   | "TREND_ALIGNED"
+  | "EMA_200"
+  | "VWAP_REJECTION"
+  | "OBV_FLOW"
+  | "SQUEEZE_BREAKOUT"
   | "CANDLE_REJECTION"
   | "BOS_STRUCTURE";
 
@@ -44,6 +53,12 @@ export const SELECTABLE_INDICATORS: SelectableIndicatorMeta[] = [
     description: "RSI em sobrevenda (≤32), sobrecompra (≥68) ou divergência causal",
   },
   {
+    id: "RSI_50_PULLBACK",
+    label: "RSI Nível 50 (Retomada)",
+    shortLabel: "RSI 50",
+    description: "Recuo do RSI até a região de 40–60 e retomada a favor da tendência",
+  },
+  {
     id: "SMC_SWEEP",
     label: "Liquidity Sweep (Stop Hunt)",
     shortLabel: "Sweep",
@@ -59,13 +74,19 @@ export const SELECTABLE_INDICATORS: SelectableIndicatorMeta[] = [
     id: "FIBO_GOLDEN",
     label: "Fibonacci Golden Pocket",
     shortLabel: "Fibo 50–61.8%",
-    description: "Preço tocando a zona áurea de retração (50% a 61.8%)",
+    description: "Preço tocando a zona áurea de retração (50% a 61.8%) após pernada válida",
   },
   {
     id: "VOLUME_POC",
     label: "Volume Profile (POC / VA)",
     shortLabel: "POC / VPVR",
     description: "Defesa compradora/vendedora no Point of Control (POC), VAH ou VAL",
+  },
+  {
+    id: "PIVOT_POINTS",
+    label: "Pivot Points (P / S1 / R1)",
+    shortLabel: "Pivot Points",
+    description: "Suporte (S1/S2/P) ou resistência (R1/R2/P) matemáticos do período anterior",
   },
   {
     id: "SUPERTREND",
@@ -78,6 +99,30 @@ export const SELECTABLE_INDICATORS: SelectableIndicatorMeta[] = [
     label: "Tendência Principal",
     shortLabel: "Tendência",
     description: "Direção macro/local da tendência alinhada à entrada",
+  },
+  {
+    id: "EMA_200",
+    label: "EMA 200 Macro",
+    shortLabel: "EMA 200",
+    description: "Preço acima da EMA 200 para compras ou abaixo para vendas",
+  },
+  {
+    id: "VWAP_REJECTION",
+    label: "VWAP (Toque + Rejeição)",
+    shortLabel: "VWAP Defesa",
+    description: "Preço testando a VWAP com pavio de rejeição a favor do viés",
+  },
+  {
+    id: "OBV_FLOW",
+    label: "Fluxo OBV (On-Balance Volume)",
+    shortLabel: "OBV Fluxo",
+    description: "Acumulação/distribuição no OBV ou divergência de volume real",
+  },
+  {
+    id: "SQUEEZE_BREAKOUT",
+    label: "Squeeze Breakout (BB/Keltner)",
+    shortLabel: "Squeeze BB",
+    description: "Explosão direcional após compressão Bollinger dentro dos Canais de Keltner",
   },
   {
     id: "CANDLE_REJECTION",
@@ -178,6 +223,33 @@ export const PATTERN_GROUP_DEFINITIONS: PatternGroupDefinition[] = [
     indicatorsLabel: "Liquidity Sweep • Rejeição Forte",
     priority: 88,
   },
+  {
+    id: "TREND_PULLBACK_PRO",
+    label: "Combo Tendência (Pullback Pro)",
+    shortLabel: "Tendência Pro",
+    badge: "📈 Tendência Pro",
+    description: "Tendência com ADX ≥ 20 + EMAs/EMA200 + recuo em Fibo/VWAP/Zona + RSI nível 50/MACD retomando",
+    indicatorsLabel: "EMAs/200 • Fibo/VWAP • RSI 50",
+    priority: 90,
+  },
+  {
+    id: "INSTITUTIONAL_DEFENSE",
+    label: "Combo Defesa Institucional",
+    shortLabel: "Defesa Inst.",
+    badge: "🛡️ Defesa Inst.",
+    description: "Preço em POC/Pivot/VWAP com rejeição forte + divergência RSI/MACD/OBV ou absorção real de volume (62,5% WR em backtest M5)",
+    indicatorsLabel: "POC/Pivot • VWAP • OBV • Div.",
+    priority: 89,
+  },
+  {
+    id: "SQUEEZE_BREAKOUT",
+    label: "Combo Explosão Pós-Compressão",
+    shortLabel: "Squeeze Pro",
+    badge: "⚡ Squeeze",
+    description: "Compressão Bollinger dentro de Keltner seguida de rompimento direcional (experimental em M5; desligado por padrão)",
+    indicatorsLabel: "Keltner/BB Squeeze • EMA • OBV/Vol",
+    priority: 87,
+  },
 ];
 
 export const ALL_PATTERN_GROUP_IDS: BuiltinPatternGroupId[] = PATTERN_GROUP_DEFINITIONS.map(
@@ -185,7 +257,12 @@ export const ALL_PATTERN_GROUP_IDS: BuiltinPatternGroupId[] = PATTERN_GROUP_DEFI
 );
 
 export const DEFAULT_PATTERN_GROUPS_CONFIG: PatternGroupsConfig = {
-  enabledGroups: ["CONFLUENCE_SNIPER", "RSI_BOLLINGER", "SMC_STRUCTURE"],
+  enabledGroups: [
+    "CONFLUENCE_SNIPER",
+    "RSI_BOLLINGER",
+    "SMC_STRUCTURE",
+    "INSTITUTIONAL_DEFENSE",
+  ],
   customGroups: [],
 };
 
@@ -557,8 +634,9 @@ function evaluateRsiBollingerGroup(
     const extremityBonus = mom.rsi <= 26 ? 6 : mom.rsi <= 30 ? 4 : 2;
     const divBonus = bullishDiv ? 5 : 0;
     const zoneBonus = zones.callClusterStrength >= 1 ? 4 : 0;
-    const score = clampScore(77 + extremityBonus + divBonus + zoneBonus, 76, 96);
-    const confidence = clampScore(70 + extremityBonus + divBonus + zoneBonus, 68, 94);
+    const horizontalBonus = bb.isHorizontalBands ? 3 : 0;
+    const score = clampScore(77 + extremityBonus + divBonus + zoneBonus + horizontalBonus, 76, 97);
+    const confidence = clampScore(70 + extremityBonus + divBonus + zoneBonus + (bb.isHorizontalBands ? 2 : 0), 68, 95);
 
     return {
       groupId: "RSI_BOLLINGER",
@@ -572,6 +650,7 @@ function evaluateRsiBollingerGroup(
       reasons: [
         `Rejeição com pavio na Banda Inferior de Bollinger (%B ${(bb.percentB * 100).toFixed(0)}%)`,
         `Wilder RSI(14) em ${mom.rsi.toFixed(1)}${bullishDiv ? ` + Divergência ${mom.divergence}` : ""}`,
+        ...(bb.isHorizontalBands ? ["Bandas horizontais confirmando faixa de reversão"] : []),
         ...(zones.callClusterStrength >= 1 ? [zones.callZoneHits[0]] : []),
       ],
     };
@@ -581,8 +660,9 @@ function evaluateRsiBollingerGroup(
     const extremityBonus = mom.rsi >= 74 ? 6 : mom.rsi >= 70 ? 4 : 2;
     const divBonus = bearishDiv ? 5 : 0;
     const zoneBonus = zones.putClusterStrength >= 1 ? 4 : 0;
-    const score = clampScore(77 + extremityBonus + divBonus + zoneBonus, 76, 96);
-    const confidence = clampScore(70 + extremityBonus + divBonus + zoneBonus, 68, 94);
+    const horizontalBonus = bb.isHorizontalBands ? 3 : 0;
+    const score = clampScore(77 + extremityBonus + divBonus + zoneBonus + horizontalBonus, 76, 97);
+    const confidence = clampScore(70 + extremityBonus + divBonus + zoneBonus + (bb.isHorizontalBands ? 2 : 0), 68, 95);
 
     return {
       groupId: "RSI_BOLLINGER",
@@ -596,6 +676,7 @@ function evaluateRsiBollingerGroup(
       reasons: [
         `Rejeição com pavio na Banda Superior de Bollinger (%B ${(bb.percentB * 100).toFixed(0)}%)`,
         `Wilder RSI(14) em ${mom.rsi.toFixed(1)}${bearishDiv ? ` + Divergência ${mom.divergence}` : ""}`,
+        ...(bb.isHorizontalBands ? ["Bandas horizontais confirmando faixa de reversão"] : []),
         ...(zones.putClusterStrength >= 1 ? [zones.putZoneHits[0]] : []),
       ],
     };
@@ -704,6 +785,317 @@ function evaluateSmcStructureGroup(
   return null;
 }
 
+/**
+ * Combo Tendência (Pullback de Alta Precisão):
+ * Direção (EMA 21/200 + Tendência + ADX >= 20) + Localização (Fibo 50-61.8%, VWAP ou Zona S/R) + Gatilho (RSI 50 / MACD).
+ */
+function evaluateTrendPullbackProGroup(
+  base: PatternEvaluationInput,
+  isCrypto: boolean
+): PatternGroupMatch | null {
+  const def = getPatternGroupDefinition("TREND_PULLBACK_PRO");
+  const reg = base.marketRegime;
+  const mom = base.momentum;
+  const zones = base.institutionalZones;
+  const tc = mom.triggerCandle;
+  const maxChop = isCrypto ? 44 : 46;
+
+  if (
+    reg.adx < 20 ||
+    reg.choppinessIndex >= maxChop ||
+    tc.isClimaxBar ||
+    zones.triggerCandleQuality === "OVEREXTENDED"
+  ) {
+    return null;
+  }
+
+  const callFiboOrZone =
+    zones.callZoneHits.some((h) => /Fibo|Fib|DonForex|Admiral|POC/i.test(h)) ||
+    mom.vwapTouchRejection === "BULLISH_REJECTION";
+  const putFiboOrZone =
+    zones.putZoneHits.some((h) => /Fibo|Fib|DonForex|Admiral|POC/i.test(h)) ||
+    mom.vwapTouchRejection === "BEARISH_REJECTION";
+
+  const callDirOk =
+    base.trend.direction === "ALTA" &&
+    (reg.emaAlignment === "BULLISH" || reg.ema200Trend === "ABOVE") &&
+    !mom.isOverextendedUp &&
+    !zones.callWallObstacle;
+  const putDirOk =
+    base.trend.direction === "BAIXA" &&
+    (reg.emaAlignment === "BEARISH" || reg.ema200Trend === "BELOW") &&
+    !mom.isOverextendedDown &&
+    !zones.putWallObstacle;
+
+  const callTriggerOk =
+    mom.rsi50Pullback === "BULLISH_RESUME" &&
+    reg.adx >= 22 &&
+    reg.adx <= 36 &&
+    tc.upperWickRatio < 0.25;
+  const putTriggerOk =
+    mom.rsi50Pullback === "BEARISH_RESUME" &&
+    reg.adx >= 22 &&
+    reg.adx <= 36 &&
+    tc.lowerWickRatio < 0.25;
+
+  if (callDirOk && callFiboOrZone && callTriggerOk && !putDirOk) {
+    const adxBonus = reg.adx >= 25 ? 4 : 2;
+    const rsi50Bonus = mom.rsi50Pullback === "BULLISH_RESUME" ? 4 : 1;
+    const ema200Bonus = reg.ema200Trend === "ABOVE" ? 3 : 0;
+    const score = clampScore(78 + adxBonus + rsi50Bonus + ema200Bonus, 76, 97);
+    const confidence = clampScore(71 + adxBonus + rsi50Bonus + ema200Bonus, 69, 95);
+    return {
+      groupId: "TREND_PULLBACK_PRO",
+      label: def.label,
+      shortLabel: def.shortLabel,
+      badge: def.badge,
+      signal: "CALL",
+      score,
+      confidence,
+      patternLabel: `Pullback em Tendência de Alta (ADX ${reg.adx.toFixed(0)} + RSI ${mom.rsi.toFixed(0)})`,
+      reasons: [
+        `Tendência de alta com ADX ${reg.adx.toFixed(1)} e alinhamento de EMAs`,
+        mom.vwapTouchRejection === "BULLISH_REJECTION"
+          ? "Toque e defesa compradora na VWAP"
+          : zones.callZoneHits[0] || "Recuo em zona de suporte/Fibonacci",
+        mom.rsi50Pullback === "BULLISH_RESUME"
+          ? `RSI retomando nível 50 (${mom.rsi.toFixed(1)})`
+          : `MACD comprador + candle de retomada (RSI ${mom.rsi.toFixed(1)})`,
+      ],
+    };
+  }
+
+  if (putDirOk && putFiboOrZone && putTriggerOk && !callDirOk) {
+    const adxBonus = reg.adx >= 25 ? 4 : 2;
+    const rsi50Bonus = mom.rsi50Pullback === "BEARISH_RESUME" ? 4 : 1;
+    const ema200Bonus = reg.ema200Trend === "BELOW" ? 3 : 0;
+    const score = clampScore(78 + adxBonus + rsi50Bonus + ema200Bonus, 76, 97);
+    const confidence = clampScore(71 + adxBonus + rsi50Bonus + ema200Bonus, 69, 95);
+    return {
+      groupId: "TREND_PULLBACK_PRO",
+      label: def.label,
+      shortLabel: def.shortLabel,
+      badge: def.badge,
+      signal: "PUT",
+      score,
+      confidence,
+      patternLabel: `Pullback em Tendência de Baixa (ADX ${reg.adx.toFixed(0)} + RSI ${mom.rsi.toFixed(0)})`,
+      reasons: [
+        `Tendência de baixa com ADX ${reg.adx.toFixed(1)} e alinhamento de EMAs`,
+        mom.vwapTouchRejection === "BEARISH_REJECTION"
+          ? "Toque e rejeição vendedora na VWAP"
+          : zones.putZoneHits[0] || "Recuo em zona de resistência/Fibonacci",
+        mom.rsi50Pullback === "BEARISH_RESUME"
+          ? `RSI retomando nível 50 (${mom.rsi.toFixed(1)})`
+          : `MACD vendedor + candle de retomada (RSI ${mom.rsi.toFixed(1)})`,
+      ],
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Combo Defesa Institucional (Rejeição de Valor):
+ * POC/VAH/VAL/Pivot/VWAP + Divergência (RSI/MACD/OBV) ou Absorção Real de Volume.
+ */
+function evaluateInstitutionalDefenseGroup(
+  base: PatternEvaluationInput,
+  isCrypto: boolean
+): PatternGroupMatch | null {
+  const def = getPatternGroupDefinition("INSTITUTIONAL_DEFENSE");
+  const reg = base.marketRegime;
+  const mom = base.momentum;
+  const edge = base.institutionalEdge;
+  const zones = base.institutionalZones;
+  const tc = mom.triggerCandle;
+  const maxChop = isCrypto ? 45 : 46;
+
+  if (
+    reg.choppinessIndex >= maxChop ||
+    tc.isClimaxBar ||
+    zones.triggerCandleQuality === "OVEREXTENDED"
+  ) {
+    return null;
+  }
+
+  const callValueZone =
+    zones.callZoneHits.some((h) => /Volume|POC|VAL|VAH/i.test(h)) ||
+    edge.pivotPoints.callDefense ||
+    mom.vwapTouchRejection === "BULLISH_REJECTION";
+  const putValueZone =
+    zones.putZoneHits.some((h) => /Volume|POC|VAL|VAH/i.test(h)) ||
+    edge.pivotPoints.putDefense ||
+    mom.vwapTouchRejection === "BEARISH_REJECTION";
+
+  const callExhaustionOrFlow =
+    zones.triggerCandleQuality === "STRONG_REJECTION_CALL" &&
+    (mom.divergence === "REGULAR_BULLISH" ||
+      mom.macdDivergence === "REGULAR_BULLISH" ||
+      mom.obvDivergence === "BULLISH" ||
+      edge.volumeAbsorption.type === "BULLISH_ABSORPTION");
+
+  const putExhaustionOrFlow =
+    zones.triggerCandleQuality === "STRONG_REJECTION_PUT" &&
+    (mom.divergence === "REGULAR_BEARISH" ||
+      mom.macdDivergence === "REGULAR_BEARISH" ||
+      mom.obvDivergence === "BEARISH" ||
+      edge.volumeAbsorption.type === "BEARISH_ABSORPTION");
+
+  if (callValueZone && callExhaustionOrFlow && !zones.callWallObstacle && !putValueZone) {
+    const hasDiv =
+      mom.divergence === "REGULAR_BULLISH" ||
+      mom.macdDivergence === "REGULAR_BULLISH" ||
+      mom.obvDivergence === "BULLISH";
+    const hasAbsorb = edge.volumeAbsorption.type === "BULLISH_ABSORPTION";
+    const score = clampScore(78 + (hasDiv ? 5 : 2) + (hasAbsorb ? 4 : 0), 76, 97);
+    const confidence = clampScore(70 + (hasDiv ? 5 : 2) + (hasAbsorb ? 4 : 0), 68, 95);
+    return {
+      groupId: "INSTITUTIONAL_DEFENSE",
+      label: def.label,
+      shortLabel: def.shortLabel,
+      badge: def.badge,
+      signal: "CALL",
+      score,
+      confidence,
+      patternLabel: "Defesa Institucional (POC/VWAP/Pivot + Fluxo/Div.)",
+      reasons: [
+        mom.vwapTouchRejection === "BULLISH_REJECTION"
+          ? "Rejeição compradora na VWAP"
+          : edge.pivotPoints.callDefense
+          ? "Suporte em Pivot Point clássico"
+          : zones.callZoneHits.find((h) => /Volume|POC|VAL/i.test(h)) || "Defesa em Volume Profile POC",
+        hasAbsorb
+          ? edge.volumeAbsorption.description || "Absorção compradora de volume"
+          : hasDiv
+          ? "Divergência compradora confirmada (RSI/MACD/OBV)"
+          : "Acumulação no OBV com pavio de defesa",
+      ],
+    };
+  }
+
+  if (putValueZone && putExhaustionOrFlow && !zones.putWallObstacle && !callValueZone) {
+    const hasDiv =
+      mom.divergence === "REGULAR_BEARISH" ||
+      mom.macdDivergence === "REGULAR_BEARISH" ||
+      mom.obvDivergence === "BEARISH";
+    const hasAbsorb = edge.volumeAbsorption.type === "BEARISH_ABSORPTION";
+    const score = clampScore(78 + (hasDiv ? 5 : 2) + (hasAbsorb ? 4 : 0), 76, 97);
+    const confidence = clampScore(70 + (hasDiv ? 5 : 2) + (hasAbsorb ? 4 : 0), 68, 95);
+    return {
+      groupId: "INSTITUTIONAL_DEFENSE",
+      label: def.label,
+      shortLabel: def.shortLabel,
+      badge: def.badge,
+      signal: "PUT",
+      score,
+      confidence,
+      patternLabel: "Defesa Institucional (POC/VWAP/Pivot + Fluxo/Div.)",
+      reasons: [
+        mom.vwapTouchRejection === "BEARISH_REJECTION"
+          ? "Rejeição vendedora na VWAP"
+          : edge.pivotPoints.putDefense
+          ? "Resistência em Pivot Point clássico"
+          : zones.putZoneHits.find((h) => /Volume|POC|VAH/i.test(h)) || "Defesa em Volume Profile POC",
+        hasAbsorb
+          ? edge.volumeAbsorption.description || "Absorção vendedora de volume"
+          : hasDiv
+          ? "Divergência vendedora confirmada (RSI/MACD/OBV)"
+          : "Distribuição no OBV com pavio de rejeição",
+      ],
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Combo Explosão Pós-Compressão (Breakout):
+ * Squeeze Bollinger dentro de Keltner -> Candle rompe com volume/OBV e alinhamento de EMAs.
+ */
+function evaluateSqueezeBreakoutGroup(
+  base: PatternEvaluationInput,
+  isCrypto: boolean
+): PatternGroupMatch | null {
+  const def = getPatternGroupDefinition("SQUEEZE_BREAKOUT");
+  const bb = base.institutionalEdge.bollinger;
+  const reg = base.marketRegime;
+  const mom = base.momentum;
+  const zones = base.institutionalZones;
+  const maxChop = isCrypto ? 48 : 52;
+
+  if (reg.choppinessIndex >= maxChop || zones.triggerCandleQuality === "OVEREXTENDED") {
+    return null;
+  }
+
+  const bullBreak = bb.squeezeBreakout === "BULLISH_BREAKOUT";
+  const bearBreak = bb.squeezeBreakout === "BEARISH_BREAKOUT";
+  const highVolOrObvCall =
+    mom.obvTrend === "ACCUMULATING" ||
+    base.institutionalEdge.volumeAbsorption.type === "BULLISH_ABSORPTION" ||
+    (mom.relativeVolume !== null && mom.relativeVolume >= 1.15);
+  const highVolOrObvPut =
+    mom.obvTrend === "DISTRIBUTING" ||
+    base.institutionalEdge.volumeAbsorption.type === "BEARISH_ABSORPTION" ||
+    (mom.relativeVolume !== null && mom.relativeVolume >= 1.15);
+
+  if (
+    bullBreak &&
+    (reg.emaAlignment === "BULLISH" || base.trend.direction === "ALTA") &&
+    highVolOrObvCall &&
+    !zones.callWallObstacle
+  ) {
+    const score = clampScore(79 + (reg.adx >= 20 ? 4 : 0) + (mom.relativeVolume && mom.relativeVolume >= 1.4 ? 4 : 2), 77, 96);
+    const confidence = clampScore(72 + (reg.adx >= 20 ? 4 : 0), 70, 94);
+    return {
+      groupId: "SQUEEZE_BREAKOUT",
+      label: def.label,
+      shortLabel: def.shortLabel,
+      badge: def.badge,
+      signal: "CALL",
+      score,
+      confidence,
+      patternLabel: "Squeeze Breakout de Alta (BB/Keltner + Volume/EMA)",
+      reasons: [
+        "Explosão pós-compressão Bollinger/Keltner para cima",
+        "EMAs e tendência alinhadas em alta",
+        mom.obvTrend === "ACCUMULATING"
+          ? "OBV confirmando acumulação no rompimento"
+          : `Volume relativo elevado (${mom.relativeVolume?.toFixed(1) ?? "N/A"}x)`,
+      ],
+    };
+  }
+
+  if (
+    bearBreak &&
+    (reg.emaAlignment === "BEARISH" || base.trend.direction === "BAIXA") &&
+    highVolOrObvPut &&
+    !zones.putWallObstacle
+  ) {
+    const score = clampScore(79 + (reg.adx >= 20 ? 4 : 0) + (mom.relativeVolume && mom.relativeVolume >= 1.4 ? 4 : 2), 77, 96);
+    const confidence = clampScore(72 + (reg.adx >= 20 ? 4 : 0), 70, 94);
+    return {
+      groupId: "SQUEEZE_BREAKOUT",
+      label: def.label,
+      shortLabel: def.shortLabel,
+      badge: def.badge,
+      signal: "PUT",
+      score,
+      confidence,
+      patternLabel: "Squeeze Breakout de Baixa (BB/Keltner + Volume/EMA)",
+      reasons: [
+        "Explosão pós-compressão Bollinger/Keltner para baixo",
+        "EMAs e tendência alinhadas em baixa",
+        mom.obvTrend === "DISTRIBUTING"
+          ? "OBV confirmando distribuição no rompimento"
+          : `Volume relativo elevado (${mom.relativeVolume?.toFixed(1) ?? "N/A"}x)`,
+      ],
+    };
+  }
+
+  return null;
+}
+
 function checkIndicatorDirection(
   base: PatternEvaluationInput,
   ind: SelectableIndicatorId
@@ -713,6 +1105,7 @@ function checkIndicatorDirection(
   const tc = mom.triggerCandle;
   const zones = base.institutionalZones;
   const sweep = base.institutionalEdge.liquiditySweep;
+  const reg = base.marketRegime;
 
   switch (ind) {
     case "BOLLINGER_REJECTION":
@@ -742,6 +1135,17 @@ function checkIndicatorDirection(
             : null,
       };
     }
+    case "RSI_50_PULLBACK":
+      return {
+        callReason:
+          mom.rsi50Pullback === "BULLISH_RESUME"
+            ? `RSI retomando nível 50 em alta (${mom.rsi.toFixed(1)})`
+            : null,
+        putReason:
+          mom.rsi50Pullback === "BEARISH_RESUME"
+            ? `RSI retomando nível 50 em baixa (${mom.rsi.toFixed(1)})`
+            : null,
+      };
     case "SMC_SWEEP":
       return {
         callReason:
@@ -776,6 +1180,15 @@ function checkIndicatorDirection(
         putReason:
           zones.putZoneHits.find((h) => h.includes("Volume")) ?? null,
       };
+    case "PIVOT_POINTS":
+      return {
+        callReason: base.institutionalEdge.pivotPoints.callDefense
+          ? "Suporte em Pivot Point (S1/S2/P)"
+          : null,
+        putReason: base.institutionalEdge.pivotPoints.putDefense
+          ? "Resistência em Pivot Point (R1/R2/P)"
+          : null,
+      };
     case "SUPERTREND":
       return {
         callReason: base.supertrend.currentDirection === "UP" ? "SuperTrend em ALTA" : null,
@@ -785,6 +1198,48 @@ function checkIndicatorDirection(
       return {
         callReason: base.trend.direction === "ALTA" ? "Tendência Principal ALTA" : null,
         putReason: base.trend.direction === "BAIXA" ? "Tendência Principal BAIXA" : null,
+      };
+    case "EMA_200":
+      return {
+        callReason: reg.ema200Trend === "ABOVE" ? "Preço acima da EMA 200 macro" : null,
+        putReason: reg.ema200Trend === "BELOW" ? "Preço abaixo da EMA 200 macro" : null,
+      };
+    case "VWAP_REJECTION":
+      return {
+        callReason:
+          mom.vwapTouchRejection === "BULLISH_REJECTION"
+            ? "Toque e defesa compradora na VWAP"
+            : null,
+        putReason:
+          mom.vwapTouchRejection === "BEARISH_REJECTION"
+            ? "Toque e rejeição vendedora na VWAP"
+            : null,
+      };
+    case "OBV_FLOW":
+      return {
+        callReason:
+          mom.obvDivergence === "BULLISH"
+            ? "Divergência de Acumulação no OBV"
+            : mom.obvTrend === "ACCUMULATING"
+            ? "OBV em acumulação compradora"
+            : null,
+        putReason:
+          mom.obvDivergence === "BEARISH"
+            ? "Divergência de Distribuição no OBV"
+            : mom.obvTrend === "DISTRIBUTING"
+            ? "OBV em distribuição vendedora"
+            : null,
+      };
+    case "SQUEEZE_BREAKOUT":
+      return {
+        callReason:
+          bb.squeezeBreakout === "BULLISH_BREAKOUT"
+            ? "Squeeze Breakout BB/Keltner Alta"
+            : null,
+        putReason:
+          bb.squeezeBreakout === "BEARISH_BREAKOUT"
+            ? "Squeeze Breakout BB/Keltner Baixa"
+            : null,
       };
     case "CANDLE_REJECTION":
       return {
@@ -921,6 +1376,21 @@ export function evaluateSimultaneousPatternGroups(
 
   if (enabledSet.has("SMC_STRUCTURE")) {
     const m = evaluateSmcStructureGroup(base, crypto);
+    if (m) matches.push(m);
+  }
+
+  if (enabledSet.has("TREND_PULLBACK_PRO")) {
+    const m = evaluateTrendPullbackProGroup(base, crypto);
+    if (m) matches.push(m);
+  }
+
+  if (enabledSet.has("INSTITUTIONAL_DEFENSE")) {
+    const m = evaluateInstitutionalDefenseGroup(base, crypto);
+    if (m) matches.push(m);
+  }
+
+  if (enabledSet.has("SQUEEZE_BREAKOUT")) {
+    const m = evaluateSqueezeBreakoutGroup(base, crypto);
     if (m) matches.push(m);
   }
 

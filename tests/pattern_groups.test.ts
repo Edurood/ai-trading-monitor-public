@@ -14,6 +14,8 @@ vi.mock("@/lib/persistence/analysisRepository", () => ({
 }));
 
 import { analyzeMarketSnapshot, type Candle } from "@/components/AnalysisPipeline";
+import { analyzeSignal } from "@/components/SignalEngine";
+import { calculateFibonacci } from "@/lib/analysis/fibonacci";
 import {
   addCustomPatternGroupToConfig,
   DEFAULT_PATTERN_GROUPS_CONFIG,
@@ -36,6 +38,7 @@ import {
   saveCloudTimeframeFilter,
 } from "@/lib/persistence/bankrollCloudRepository";
 import { GET } from "@/app/api/cron/signals/route";
+import { buildActiveJudgePrompt } from "@/lib/ai/activeJudge";
 
 function makeBaseMock(overrides?: Partial<{
   signal: "CALL" | "PUT" | "AGUARDAR";
@@ -116,6 +119,7 @@ function makeBaseMock(overrides?: Partial<{
   snap.institutionalEdge = {
     ...snap.institutionalEdge,
     bollinger: {
+      ...snap.institutionalEdge.bollinger,
       upper: 102,
       middle: 100,
       lower: 98,
@@ -162,6 +166,7 @@ describe("patternGroups — Grupos de Indicadores Simultâneos", () => {
       "CONFLUENCE_SNIPER",
       "RSI_BOLLINGER",
       "SMC_STRUCTURE",
+      "INSTITUTIONAL_DEFENSE",
     ]);
 
     const norm = normalizePatternGroupsConfig({ enabledGroups: ["FIBO_POC", "RSI_BOLLINGER"] });
@@ -373,5 +378,298 @@ describe("API /api/cron/signals com patternGroups", () => {
         patternGroups: ["RSI_BOLLINGER", "SMC_STRUCTURE"],
       })
     );
+  });
+});
+
+describe("Arquitetura de 3 Camadas, 4 Pilares e Novos Combos Sinérgicos", () => {
+  it("calcula EMA 200, OBV, Pivot Points, Fibonacci isValidSwing e Dossiê de 4 Pilares em série real", () => {
+    const candles: Candle[] = Array.from({ length: 230 }, (_, i) => {
+      const wave = Math.sin(i * 0.25) * 0.45;
+      const baseClose = 100 + i * 0.14 + wave;
+      const open = baseClose - 0.12;
+      return {
+        datetime: new Date(Date.UTC(2026, 11, 10) + i * 300_000)
+          .toISOString()
+          .replace("T", " ")
+          .slice(0, 19),
+        open: open.toFixed(4),
+        high: (Math.max(open, baseClose) + 0.28).toFixed(4),
+        low: (Math.min(open, baseClose) - 0.3).toFixed(4),
+        close: baseClose.toFixed(4),
+        volume: 150 + (i % 7) * 20,
+      };
+    });
+
+    const snap = analyzeMarketSnapshot(candles, undefined, "M5", {
+      candlesAlreadyClosed: true,
+      lightweight: true,
+      asset: "BTC/USDT",
+    });
+
+    expect(snap.marketRegime.ema200).not.toBeNull();
+    expect(snap.marketRegime.ema200Trend).toBe("ABOVE");
+    expect(snap.momentum.obv).not.toBeNull();
+    expect(snap.institutionalEdge.pivotPoints.pivot).not.toBeNull();
+    expect(typeof calculateFibonacci(candles).isValidSwing).toBe("boolean");
+    expect(snap.signal.fourPillars).toBeDefined();
+    expect(snap.signal.fourPillars?.total).toBeGreaterThanOrEqual(0);
+    expect(snap.signal.fourPillars?.total).toBeLessThanOrEqual(4.5);
+    expect(snap.signal.fourPillars?.summary).toContain("Placar");
+  });
+
+  it("aplica Camada 2 por ADX: silencia Bollinger em TREND (ADX>=25) e silencia SuperTrend em RANGE (ADX<20)", () => {
+    const base = makeBaseMock({
+      signal: "AGUARDAR",
+      rsi: 54,
+      bbSignal: "LOWER_BAND_REJECTION",
+      callZoneHits: ["Fibonacci Golden Pocket (50%–61.8%)", "Volume POC (Defesa)"],
+      chop: 38,
+      adx: 28,
+    });
+
+    const trendSig = analyzeSignal({
+      trendDirection: "ALTA",
+      trendStrength: 75,
+      pullbackDirection: "COMPRA",
+      pullbackStrength: 60,
+      candlePatterns: [],
+      confluenceDirection: "COMPRA",
+      confluenceScore: 70,
+      confluenceFactors: 3,
+      marketStructureDirection: "ALTA",
+      marketStructureBOS: "ALTA",
+      marketStructureReversal: false,
+      marketStructurePoints: [{ type: "HH" }, { type: "HL" }],
+      marketRegime: {
+        ...base.marketRegime,
+        adx: 28,
+        contextMode: "TREND",
+        emaAlignment: "BULLISH",
+        ema200Trend: "ABOVE",
+        trendDirection: "ALTA",
+      },
+      momentum: {
+        ...base.momentum,
+        rsi: 55,
+        rsi50Pullback: "BULLISH_RESUME",
+        macdMomentum: "BULLISH",
+        obvTrend: "ACCUMULATING",
+        priceVsVwap: "ABOVE",
+        relativeVolume: 1.4,
+      },
+      supertrend: { ...base.supertrend, currentDirection: "UP" },
+      institutionalEdge: base.institutionalEdge,
+      institutionalZones: base.institutionalZones,
+      headroom: { supportAtr: 0.2, resistanceAtr: 3.0, currentPrice: 100.1, atr: 0.5 },
+      observationIndex: 50,
+      timeframe: "M5",
+      asset: "EUR/USD",
+    });
+
+    expect(trendSig.fourPillars?.contextMode).toBe("TREND");
+    expect(trendSig.fourPillars?.silencedIndicators.some((s) => s.includes("Bollinger"))).toBe(true);
+    expect(trendSig.fourPillars?.location).toBe(1.5);
+    expect(trendSig.fourPillars?.total).toBe(4.5);
+
+    const rangeSig = analyzeSignal({
+      trendDirection: "ALTA",
+      trendStrength: 55,
+      pullbackDirection: "COMPRA",
+      pullbackStrength: 40,
+      candlePatterns: [],
+      confluenceDirection: "COMPRA",
+      confluenceScore: 55,
+      confluenceFactors: 2,
+      marketStructureDirection: "ALTA",
+      marketStructureBOS: "NENHUM",
+      marketStructureReversal: false,
+      marketStructurePoints: [],
+      marketRegime: {
+        ...base.marketRegime,
+        adx: 16,
+        contextMode: "RANGE",
+        emaAlignment: "MIXED",
+      },
+      momentum: {
+        ...base.momentum,
+        rsi: 29,
+        rsi50Pullback: "NONE",
+      },
+      supertrend: { ...base.supertrend, currentDirection: "UP" },
+      institutionalEdge: {
+        ...base.institutionalEdge,
+        bollinger: {
+          ...base.institutionalEdge.bollinger,
+          isHorizontalBands: true,
+          signal: "LOWER_BAND_REJECTION",
+        },
+        pivotPoints: {
+          pivot: 100.2,
+          r1: 101,
+          r2: 102,
+          s1: 99.8,
+          s2: 99.0,
+          callDefense: true,
+          putDefense: false,
+        },
+      },
+      institutionalZones: base.institutionalZones,
+      headroom: { supportAtr: 0.2, resistanceAtr: 2.5, currentPrice: 99.85, atr: 0.5 },
+      observationIndex: 50,
+      timeframe: "M5",
+      asset: "EUR/USD",
+    });
+
+    expect(rangeSig.fourPillars?.contextMode).toBe("RANGE");
+    expect(rangeSig.fourPillars?.silencedIndicators.some((s) => s.includes("SuperTrend"))).toBe(true);
+    expect(rangeSig.scoringContributions?.some((c) => c.factor === "bollingerBands")).toBe(true);
+    expect(rangeSig.scoringContributions?.some((c) => c.factor === "pivotPoints")).toBe(true);
+  });
+
+  it("avalia combos TREND_PULLBACK_PRO, INSTITUTIONAL_DEFENSE, SQUEEZE_BREAKOUT e novos indicadores no construtor", () => {
+    const trendPullbackSnap = makeBaseMock({
+      rsi: 54,
+      callZoneHits: ["Fibonacci Golden Pocket (50%–61.8%)"],
+      chop: 38,
+      adx: 26,
+    });
+    trendPullbackSnap.trend = { ...trendPullbackSnap.trend, direction: "ALTA" };
+    trendPullbackSnap.marketRegime = {
+      ...trendPullbackSnap.marketRegime,
+      emaAlignment: "BULLISH",
+      ema200Trend: "ABOVE",
+    };
+    trendPullbackSnap.momentum = {
+      ...trendPullbackSnap.momentum,
+      rsi50Pullback: "BULLISH_RESUME",
+      triggerCandle: {
+        ...trendPullbackSnap.momentum.triggerCandle,
+        upperWickRatio: 0.12,
+      },
+    };
+    const resTrend = evaluateSimultaneousPatternGroups(
+      trendPullbackSnap,
+      ["TREND_PULLBACK_PRO"],
+      "EUR/USD"
+    );
+    expect(resTrend.bestMatch?.groupId).toBe("TREND_PULLBACK_PRO");
+    expect(resTrend.bestMatch?.signal).toBe("CALL");
+
+    const instDefSnap = makeBaseMock({
+      rsi: 34,
+      callZoneHits: ["Volume POC (Defesa)"],
+      triggerQuality: "STRONG_REJECTION_CALL",
+      chop: 40,
+    });
+    instDefSnap.momentum = {
+      ...instDefSnap.momentum,
+      macdDivergence: "REGULAR_BULLISH",
+      vwapTouchRejection: "NONE",
+    };
+    instDefSnap.institutionalZones = {
+      ...instDefSnap.institutionalZones,
+      putZoneHits: [],
+    };
+    instDefSnap.institutionalEdge = {
+      ...instDefSnap.institutionalEdge,
+      pivotPoints: {
+        ...instDefSnap.institutionalEdge.pivotPoints,
+        callDefense: false,
+        putDefense: false,
+      },
+    };
+    const resInst = evaluateSimultaneousPatternGroups(
+      instDefSnap,
+      ["INSTITUTIONAL_DEFENSE"],
+      "BTC/USDT"
+    );
+    expect(resInst.bestMatch?.groupId).toBe("INSTITUTIONAL_DEFENSE");
+    expect(resInst.bestMatch?.signal).toBe("CALL");
+    expect(
+      evaluateCronSignalQuality({
+        asset: "BTC/USDT",
+        timeframe: "M5",
+        confidence: 74,
+        regimeLabel: "Consolidação",
+        adxValue: 18,
+        chopValue: 41,
+        patternGroupId: "INSTITUTIONAL_DEFENSE",
+      }).allowed
+    ).toBe(true);
+
+    const squeezeSnap = makeBaseMock({ rsi: 58, chop: 40, adx: 24 });
+    squeezeSnap.trend = { ...squeezeSnap.trend, direction: "ALTA" };
+    squeezeSnap.marketRegime = { ...squeezeSnap.marketRegime, emaAlignment: "BULLISH" };
+    squeezeSnap.momentum = {
+      ...squeezeSnap.momentum,
+      obvTrend: "ACCUMULATING",
+      vwapTouchRejection: "BULLISH_REJECTION",
+      rsi50Pullback: "BULLISH_RESUME",
+    };
+    squeezeSnap.institutionalEdge = {
+      ...squeezeSnap.institutionalEdge,
+      bollinger: {
+        ...squeezeSnap.institutionalEdge.bollinger,
+        squeezeBreakout: "BULLISH_BREAKOUT",
+      },
+      pivotPoints: {
+        pivot: 100.1,
+        r1: 101,
+        r2: 102,
+        s1: 99.5,
+        s2: 99,
+        callDefense: true,
+        putDefense: false,
+      },
+    };
+    const resSqueeze = evaluateSimultaneousPatternGroups(
+      squeezeSnap,
+      ["SQUEEZE_BREAKOUT"],
+      "EUR/USD"
+    );
+    expect(resSqueeze.bestMatch?.groupId).toBe("SQUEEZE_BREAKOUT");
+    expect(resSqueeze.bestMatch?.signal).toBe("CALL");
+
+    const customCfg = addCustomPatternGroupToConfig(DEFAULT_PATTERN_GROUPS_CONFIG, {
+      name: "Macro VWAP OBV",
+      indicators: ["EMA_200", "VWAP_REJECTION", "OBV_FLOW", "PIVOT_POINTS"],
+      minMatch: 3,
+    });
+    const customEval = evaluateSimultaneousPatternGroups(
+      {
+        ...squeezeSnap,
+        marketRegime: { ...squeezeSnap.marketRegime, ema200Trend: "ABOVE" },
+      },
+      [],
+      "EUR/USD",
+      customCfg.customGroups
+    );
+    expect(customEval.bestMatch?.signal).toBe("CALL");
+    expect(customEval.bestMatch?.reasons.length).toBe(4);
+  });
+
+  it("injeta o Dossiê dos 4 Pilares e contexto ADX no prompt da IA Juíza", () => {
+    const prompt = buildActiveJudgePrompt({
+      asset: "BTC/USDT",
+      timeframe: "M5",
+      direction: "CALL",
+      stage: "CONFIRMED",
+      candleTime: "2026-12-17 01:00:00",
+      price: 92500,
+      decimals: 2,
+      score: 84,
+      confidence: 76,
+      realMacroTimeframe: "M15",
+      realMacroTrend: "ALTA",
+      realMacroAligned: true,
+      pillarsSummary: "Modo TREND (ADX 28.0) · Placar 3.5/4.5 [Dir 1/1 | Loc 1.5/1.5 | Mom 1/1 | Fluxo 0/1]",
+      regimeSummary: "Tendência Forte de Alta",
+      topConfluences: ["Fibo 61.8% + POC", "RSI retomando 50"],
+    });
+
+    expect(prompt).toContain("Dossiê 4 Pilares");
+    expect(prompt).toContain("Modo TREND (ADX 28.0)");
+    expect(prompt).toContain("Placar 3.5/4.5");
+    expect(prompt).toContain("Tendência Forte de Alta");
   });
 });

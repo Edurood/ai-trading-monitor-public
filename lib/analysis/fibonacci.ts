@@ -16,6 +16,7 @@ export interface FibonacciLevel {
 
 export interface FibonacciAnalysis {
   type: "ALTA" | "BAIXA" | "NEUTRO";
+  isValidSwing?: boolean;
   swingHigh: { index: number; price: number; datetime: string };
   swingLow: { index: number; price: number; datetime: string };
   levels: FibonacciLevel[];
@@ -46,6 +47,7 @@ export function calculateFibonacci(
 ): FibonacciAnalysis {
   const emptyResult: FibonacciAnalysis = {
     type: "NEUTRO",
+    isValidSwing: false,
     swingHigh: { index: -1, price: 0, datetime: "" },
     swingLow: { index: -1, price: 0, datetime: "" },
     levels: [],
@@ -262,8 +264,17 @@ export function calculateFibonacci(
     };
   }
 
+  // Evita traçar Fibonacci dentro de lateralidade morta sem pernada real
+  const avgBarRange =
+    chartSlice.reduce((acc, c) => acc + Math.max(0, Number(c.high) - Number(c.low)), 0) /
+    Math.max(1, chartSlice.length);
+  const swingBars = Math.max(1, Math.abs(swingHigh.index - swingLow.index));
+  const isValidSwing =
+    avgBarRange <= 0 || (span >= avgBarRange * 3.0 && swingBars >= 6);
+
   return {
     type,
+    isValidSwing,
     swingHigh,
     swingLow,
     levels,

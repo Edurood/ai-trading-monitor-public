@@ -97,10 +97,12 @@ export function evaluateCronSignalQuality(
     return { allowed: false, reason: "chop_elevado_mercado_sujo", isCrypto: crypto };
   }
 
-  // 1b. Grupos especializados calibrados (RSI+Bollinger e SMC Sweep): não exigem Tendência Forte nem ADX>=22,
+  // 1b. Grupos especializados calibrados (RSI+Bollinger, SMC Sweep e Defesa Institucional): não exigem Tendência Forte nem ADX>=22,
   // mas mantêm trava de M1 em Cripto e CHOP limpo (<46 Cripto / <50 Forex)
   const isSpecializedNonTrendGroup =
-    input.patternGroupId === "RSI_BOLLINGER" || input.patternGroupId === "SMC_STRUCTURE";
+    input.patternGroupId === "RSI_BOLLINGER" ||
+    input.patternGroupId === "SMC_STRUCTURE" ||
+    input.patternGroupId === "INSTITUTIONAL_DEFENSE";
   if (isSpecializedNonTrendGroup) {
     if (crypto && tf === "M1") {
       return { allowed: false, reason: "cripto_m1_bloqueado_ruido", isCrypto: true };
