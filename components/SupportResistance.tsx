@@ -11,6 +11,8 @@ type Candle = {
 export type Level = {
   price: number;
   touches: number;
+  recentTouches?: number;
+  isExhausted?: boolean;
   type: "SUPORTE" | "RESISTENCIA";
   strength?: number;
   label?: string;
@@ -42,6 +44,8 @@ type Pivot = {
 type Cluster = {
   price: number;
   touches: number;
+  recentTouches?: number;
+  isExhausted?: boolean;
   lastIndex: number;
   pivots: Pivot[];
   type: "SUPORTE" | "RESISTENCIA";
@@ -218,19 +222,40 @@ export function analyzeSupportResistance(
     }
   }
 
-  // Avalia toques adicionais de pavios e fechamentos em cada cluster
+  // Avalia toques adicionais e detecta exaustão por múltiplos retestes recentes (3+ toques em 32 velas = risco de rompimento)
+  const recentWindowStart = Math.max(0, recent.length - 32);
   for (const c of rawClusters) {
-    let extraTouches = 0;
-    for (const candle of recent) {
+    let distinctTests = 0;
+    let recentDistinctTests = 0;
+    let lastTestCandleIdx = -999;
+
+    for (let idx = 0; idx < recent.length; idx++) {
+      const candle = recent[idx];
       const wickHighHit = Math.abs(candle.high - c.price) <= clusterTolerance;
       const wickLowHit = Math.abs(candle.low - c.price) <= clusterTolerance;
       const closeHit = Math.abs(candle.close - c.price) <= clusterTolerance * 0.7;
       if (wickHighHit || wickLowHit || closeHit) {
-        extraTouches += 1;
+        if (idx - lastTestCandleIdx >= 3) {
+          distinctTests += 1;
+          if (idx >= recentWindowStart) {
+            recentDistinctTests += 1;
+          }
+          lastTestCandleIdx = idx;
+        }
       }
     }
-    c.touches = Math.max(c.touches, Math.round(extraTouches / 2));
-    c.score += Math.min(10, c.touches);
+
+    c.touches = Math.max(c.touches, distinctTests);
+    c.recentTouches = recentDistinctTests;
+    c.isExhausted = recentDistinctTests >= 3;
+
+    if (c.isExhausted) {
+      // 3º/4º+ toque consecutivo: reduz confiança de reversão pois a liquidez está sendo consumida
+      c.score = Math.max(1, c.score - (recentDistinctTests - 2) * 2);
+    } else {
+      // 1º e 2º reteste mantêm bônus de defesa institucional
+      c.score += Math.min(4, c.touches * 2);
+    }
   }
 
   // 3. Separa Resistências (acima do preço atual) e Suportes (abaixo do preço atual)
@@ -270,20 +295,28 @@ export function analyzeSupportResistance(
     if (forcePrice !== undefined && Number.isFinite(forcePrice)) {
       const match = candidateList.find((c) => Math.abs(c.price - forcePrice) <= clusterTolerance * 1.5);
       const touches = match ? Math.max(2, match.touches) : 2;
+      const recentTouches = match?.recentTouches ?? 0;
+      const isExhausted = Boolean(match?.isExhausted);
       const tIndices = getTouchIndices(forcePrice);
       selected.push({
         price: Number(forcePrice.toFixed(6)),
         touches,
+        recentTouches,
+        isExhausted,
         type: targetType,
-        strength: 98,
+        strength: isExhausted ? 65 : 98,
         label: forceLabel || (targetType === "RESISTENCIA" ? "RES MACRO (Topo Absoluto)" : "SUP MACRO (Fundo Absoluto)"),
         category: targetType === "RESISTENCIA" ? "MACRO_HIGH" : "MACRO_LOW",
         isMacro: true,
-        score: 100,
+        score: isExhausted ? 60 : 100,
         priceMin: Number((forcePrice - clusterTolerance * 0.45).toFixed(6)),
         priceMax: Number((forcePrice + clusterTolerance * 0.45).toFixed(6)),
         touchCandleIndices: tIndices,
-        winOpportunity: targetType === "RESISTENCIA" ? "Reversão em Topo Máximo • Forte Rejeição de Venda" : "Reversão em Fundo Mínimo • Forte Rejeição de Compra",
+        winOpportunity: isExhausted
+          ? "Alerta de Exaustão (3+ toques recentes) • Risco de Rompimento"
+          : targetType === "RESISTENCIA"
+          ? "Reversão em Topo Máximo • Forte Rejeição de Venda"
+          : "Reversão em Fundo Mínimo • Forte Rejeição de Compra",
       });
     }
 
@@ -308,7 +341,14 @@ export function analyzeSupportResistance(
         label = targetType === "RESISTENCIA" ? "RES (Troca de Polaridade)" : "SUP (Troca de Polaridade)";
         category = "POLARITY_FLIP";
         winOpp = "Bipolaridade • Pullback de Alta Assertividade";
-      } else if (c.touches >= 3) {
+      } else if (c.isExhausted) {
+        label =
+          targetType === "RESISTENCIA"
+            ? `RES EXAURIDA (${c.recentTouches}t recentes)`
+            : `SUP EXAURIDO (${c.recentTouches}t recentes)`;
+        category = targetType === "RESISTENCIA" ? "STRUCTURAL_HIGH" : "STRUCTURAL_LOW";
+        winOpp = "Alerta de Exaustão (3+ toques recentes) • Risco de Rompimento";
+      } else if (c.touches >= 2) {
         label = targetType === "RESISTENCIA" ? `RES FORTE (${c.touches} toques)` : `SUP FORTE (${c.touches} toques)`;
         category = targetType === "RESISTENCIA" ? "STRUCTURAL_HIGH" : "STRUCTURAL_LOW";
         winOpp = targetType === "RESISTENCIA" ? "Retração de Venda em M5/M15 (Resistência Validada)" : "Retração de Compra em M5/M15 (Suporte Validado)";
@@ -323,8 +363,10 @@ export function analyzeSupportResistance(
       selected.push({
         price: Number(c.price.toFixed(6)),
         touches: Math.max(1, c.touches),
+        recentTouches: c.recentTouches ?? 0,
+        isExhausted: Boolean(c.isExhausted),
         type: targetType,
-        strength,
+        strength: c.isExhausted ? Math.min(65, strength) : strength,
         label,
         category,
         isMacro,

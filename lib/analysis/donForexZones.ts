@@ -47,6 +47,8 @@ export interface DonForexZone {
   priceCenter: number;
   rangePts: number; // Ex: 6 pts
   weight: number; // Ex: W: 13 (toques acumulados)
+  recentTouches?: number; // Toques recentes nas últimas 45 velas (>= 3 = risco de exaustão)
+  isExhausted?: boolean;
   touches: DonForexTouch[];
   distanceToNextPts?: number; // Ex: D: 64 pts
   isBroken?: boolean;
@@ -298,6 +300,9 @@ export function calculateDonForexZones(
       distanceToNextPts = Math.round(Math.abs(item.priceCenter - nextCenter) * ptMultiplier);
     }
 
+    const recentTouches = item.touches.filter((t) => n - 1 - t.candleIndex <= 45).length;
+    const isExhausted = recentTouches >= 3;
+
     return {
       id: `donforex-srz-${idx}`,
       order: idx + 1,
@@ -307,6 +312,8 @@ export function calculateDonForexZones(
       priceCenter: item.priceCenter,
       rangePts: item.rangePts,
       weight: item.weight,
+      recentTouches,
+      isExhausted,
       touches: item.touches,
       distanceToNextPts,
       isBroken: Math.abs(currentPrice - item.priceCenter) < (item.priceMax - item.priceMin) * 0.4,

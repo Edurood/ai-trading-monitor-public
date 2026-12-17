@@ -15,6 +15,10 @@ vi.mock("@/lib/persistence/analysisRepository", () => ({
 
 import { analyzeMarketSnapshot, type Candle } from "@/components/AnalysisPipeline";
 import { analyzeSignal } from "@/components/SignalEngine";
+import { analyzeSupportResistance } from "@/components/SupportResistance";
+import { analyzeChartPatterns } from "@/lib/analysis/chartPatterns";
+import { calculateDonForexZones } from "@/lib/analysis/donForexZones";
+import { evaluateEconomicEventRisk } from "@/lib/analysis/economicCalendar";
 import { calculateFibonacci } from "@/lib/analysis/fibonacci";
 import {
   addCustomPatternGroupToConfig,
@@ -648,7 +652,7 @@ describe("Arquitetura de 3 Camadas, 4 Pilares e Novos Combos Sinérgicos", () =>
     expect(customEval.bestMatch?.reasons.length).toBe(4);
   });
 
-  it("injeta o Dossiê dos 4 Pilares e contexto ADX no prompt da IA Juíza", () => {
+  it("injeta o Dossiê dos 6 Blocos completo (Ambiente, Correlação, Zona/Toques, 4 Pilares, Assimetria, Memória) no prompt da IA Juíza", () => {
     const prompt = buildActiveJudgePrompt({
       asset: "BTC/USDT",
       timeframe: "M5",
@@ -664,12 +668,102 @@ describe("Arquitetura de 3 Camadas, 4 Pilares e Novos Combos Sinérgicos", () =>
       realMacroAligned: true,
       pillarsSummary: "Modo TREND (ADX 28.0) · Placar 3.5/4.5 [Dir 1/1 | Loc 1.5/1.5 | Mom 1/1 | Fluxo 0/1]",
       regimeSummary: "Tendência Forte de Alta",
+      sessionLiquiditySummary: "Liquidez Alta (Overlap Londres / Nova York)",
+      correlationSummary: "Ativo líder Cripto (ALTA)",
+      headroomSummary: "Espaço Livre -> Resistência: +2.40×ATR | Suporte: -0.45×ATR",
+      zoneHealthSummary: "Suporte DonForex testado (2 toques)",
       topConfluences: ["Fibo 61.8% + POC", "RSI retomando 50"],
     });
 
+    expect(prompt).toContain("[1. AMBIENTE");
+    expect(prompt).toContain("[2. CORRELAÇÃO EXTERNA");
+    expect(prompt).toContain("[3. ESTRUTURA & ZONA");
+    expect(prompt).toContain("[4. CONFLUÊNCIA TÉCNICA");
+    expect(prompt).toContain("[5. ASSIMETRIA");
+    expect(prompt).toContain("[6. GATILHO FECHADO & MEMÓRIA REAL]");
     expect(prompt).toContain("Dossiê 4 Pilares");
     expect(prompt).toContain("Modo TREND (ADX 28.0)");
     expect(prompt).toContain("Placar 3.5/4.5");
     expect(prompt).toContain("Tendência Forte de Alta");
+    expect(prompt).toContain("Espaço Livre -> Resistência: +2.40×ATR");
+  });
+
+  it("detecta exaustão por múltiplos toques recentes, Topo Duplo, OCO e liquidez por sessão", () => {
+    // 1. Série oscilando com 4 retestes recentes no topo 102.0 (>= 3 em <= 45 barras -> exaustão)
+    const prices = [
+      100, 100.5, 101.2, 102.0, 101.0, 100.2, 99.8, 100.4, 101.1, 101.98,
+      101.1, 100.3, 99.9, 100.6, 101.4, 102.02, 101.2, 100.4, 100.0, 100.8,
+      101.5, 102.0, 101.1, 100.5, 100.1, 100.7, 101.6, 102.01, 101.4, 100.9,
+      101.2, 101.6, 102.0, 101.5, 101.2, 101.8, 102.0, 101.7,
+    ];
+    // Pad with 16 early bars so window > 50 and pivotWindow=5 works cleanly
+    const padded = [...Array(16).fill(100.5), ...prices];
+    const touchCandles: Candle[] = padded.map((c, idx) => ({
+      datetime: new Date(Date.UTC(2026, 11, 17, 10, 0) + idx * 300_000)
+        .toISOString()
+        .replace("T", " ")
+        .slice(0, 19),
+      open: (c - 0.1).toFixed(2),
+      high: (c + 0.15).toFixed(2),
+      low: (c - 0.2).toFixed(2),
+      close: c.toFixed(2),
+      volume: 100,
+    }));
+
+    const sr = analyzeSupportResistance(touchCandles);
+    expect(sr.resistance?.isExhausted).toBe(true);
+    expect(sr.resistance?.recentTouches).toBeGreaterThanOrEqual(3);
+
+    const df = calculateDonForexZones(touchCandles);
+    expect(df.zones.some((z) => z.isExhausted)).toBe(true);
+
+    // 2. Topo Duplo (highs nos índices 8 e 16 em ~104.0, neckline em 100.0, rompe em 21)
+    const dtCloses = [
+      99, 99.5, 100, 101, 102, 102.8, 103.5, 103.8, 104.0, 103.0,
+      101.5, 100.2, 100.0, 100.8, 102.2, 103.3, 103.95, 102.5, 101.0, 100.2,
+      99.4,
+    ];
+    const dtCandles: Candle[] = dtCloses.map((c, i) => ({
+      datetime: new Date(Date.UTC(2026, 11, 17, 12, 0) + i * 300_000)
+        .toISOString()
+        .replace("T", " ")
+        .slice(0, 19),
+      open: c.toFixed(2),
+      high: (c + 0.2).toFixed(2),
+      low: (c - 0.2).toFixed(2),
+      close: c.toFixed(2),
+      volume: 100,
+    }));
+    const dtRes = analyzeChartPatterns(dtCandles);
+    expect(dtRes.doublePattern?.type).toBe("TOPO_DUPLO");
+    expect(dtRes.doublePattern?.isNecklineBroken).toBe(true);
+
+    // 3. OCO (ombro esquerdo 102.5, cabeça 105.0, ombro direito 102.6, neckline 100, rompe < 100)
+    const ocoCloses = [
+      99, 99.5, 100, 101, 102.0, 102.5, 101.5, 100.5, 100.0, 101.0,
+      102.5, 104.0, 105.0, 103.5, 101.8, 100.2, 100.1, 101.2, 102.2, 102.6,
+      101.4, 100.3, 99.2,
+    ];
+    const ocoCandles: Candle[] = ocoCloses.map((c, i) => ({
+      datetime: new Date(Date.UTC(2026, 11, 17, 13, 0) + i * 300_000)
+        .toISOString()
+        .replace("T", " ")
+        .slice(0, 19),
+      open: c.toFixed(2),
+      high: (c + 0.2).toFixed(2),
+      low: (c - 0.2).toFixed(2),
+      close: c.toFixed(2),
+      volume: 100,
+    }));
+    const ocoRes = analyzeChartPatterns(ocoCandles);
+    expect(ocoRes.headAndShoulders?.type).toBe("OCO");
+    expect(ocoRes.headAndShoulders?.direction).toBe("VENDA");
+
+    // 4. Sessão & Liquidez (Overlap 13:00 UTC -> HIGH vs Domingo BTC -> LOW)
+    const overlap = evaluateEconomicEventRisk("EUR/USD", new Date("2026-12-17T13:10:00Z"));
+    expect(overlap.liquidityTier).toBe("HIGH");
+
+    const sundayCrypto = evaluateEconomicEventRisk("BTC/USDT", new Date("2026-12-20T15:00:00Z"));
+    expect(sundayCrypto.liquidityTier).toBe("LOW");
   });
 });

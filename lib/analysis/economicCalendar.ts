@@ -1,41 +1,98 @@
 export type MacroRiskLevel = "HIGH" | "MEDIUM" | "LOW";
 
+export interface RawExternalEconomicEvent {
+  title: string;
+  country: string;
+  date: string; // ISO timestamp
+  impact: string; // "High" | "Medium" | "Low" | "Holiday"
+  forecast?: string;
+  previous?: string;
+}
+
 export interface EconomicEvent {
   id: string;
   title: string;
   currency: string;
   impact: "3_TOUROS" | "2_TOUROS" | "1_TOURO";
-  minutesToEvent: number; // positivo = futuro, negativo = acabou de ocorrer
+  stars: 1 | 2 | 3;
+  starLabel: string;
+  minutesToEvent: number; // positivo = futuro, 0 = agora, negativo = ocorreu há X min
   windowLabel: string;
   /** Horário oficial convertido para Porto Velho / RO (UTC-4) */
   eventTimeRO?: string;
   description: string;
+  forecast?: string;
+  previous?: string;
+  source?: "CALENDARIO_REAL" | "CALENDARIO_INTERNO";
 }
 
 export interface NextScheduledMacroEvent {
   title: string;
   currency: string;
   impact: "3_TOUROS" | "2_TOUROS" | "1_TOURO";
+  stars: 1 | 2 | 3;
+  starLabel: string;
   timeUtc: string;
   timeRO: string;
   minutesUntil: number;
+  forecast?: string;
+  previous?: string;
+  isRelevantToAsset?: boolean;
+  reasonText?: string;
+  sourceName?: string;
+  sourceUrl?: string;
 }
 
 export interface EconomicEventRiskResult {
   riskLevel: MacroRiskLevel;
   shouldBlockSignals: boolean;
+  /** Verdadeiro durante todo o período de 15 min antes até 15 min depois de qualquer notícia ativa */
+  isInNewsWindow: boolean;
   sessionName: string;
   sessionHoursUtc: string;
+  liquidityTier: "HIGH" | "NORMAL" | "LOW";
+  liquidityLabel: string;
   activeEvent: EconomicEvent | null;
+  /** Lista de todas as notícias atualmente na janela [-15 min, +15 min] */
+  activeWindowEvents: EconomicEvent[];
   upcomingEvents: EconomicEvent[];
   nextScheduledEvent?: NextScheduledMacroEvent | null;
   calendarSource?: string;
   reason: string | null;
 }
 
+export const NEWS_WINDOW_BEFORE_MINUTES = 15;
+export const NEWS_WINDOW_AFTER_MINUTES = 15;
+
+export function impactToStars(impact: "3_TOUROS" | "2_TOUROS" | "1_TOURO"): 1 | 2 | 3 {
+  if (impact === "3_TOUROS") return 3;
+  if (impact === "2_TOUROS") return 2;
+  return 1;
+}
+
+export function formatStarLabel(stars: 1 | 2 | 3): string {
+  if (stars === 3) return "★★★ (3 estrelas)";
+  if (stars === 2) return "★★☆ (2 estrelas)";
+  return "★☆☆ (1 estrela)";
+}
+
+function mapExternalImpact(rawImpact: string): "3_TOUROS" | "2_TOUROS" | "1_TOURO" | null {
+  const norm = (rawImpact || "").trim().toLowerCase();
+  if (norm === "high" || norm === "3" || norm === "red") return "3_TOUROS";
+  if (norm === "medium" || norm === "2" || norm === "orange") return "2_TOUROS";
+  if (norm === "low" || norm === "1" || norm === "yellow") return "1_TOURO";
+  return null;
+}
+
 function formatUtcToRO(utcHour: number, utcMin: number): string {
   const roHour = (utcHour - 4 + 24) % 24;
   return `${String(roHour).padStart(2, "0")}:${String(utcMin).padStart(2, "0")} RO`;
+}
+
+function formatDateToRO(date: Date): string {
+  const utcHour = date.getUTCHours();
+  const utcMin = date.getUTCMinutes();
+  return formatUtcToRO(utcHour, utcMin);
 }
 
 function getAssetCurrencies(asset: string): string[] {
@@ -50,6 +107,7 @@ function getAssetCurrencies(asset: string): string[] {
   if (upper.includes("AUD")) list.push("AUD");
   if (upper.includes("CAD")) list.push("CAD");
   if (upper.includes("CHF")) list.push("CHF");
+  if (upper.includes("NZD")) list.push("NZD");
   return list.length > 0 ? list : ["USD"];
 }
 
@@ -78,18 +136,24 @@ function minutesDiffInDay(nowMinutes: number, targetHour: number, targetMin: num
   return targetHour * 60 + targetMin - nowMinutes;
 }
 
+export function isWithinNewsAlertWindow(minutesToEvent: number): boolean {
+  return minutesToEvent <= NEWS_WINDOW_BEFORE_MINUTES && minutesToEvent >= -NEWS_WINDOW_AFTER_MINUTES;
+}
+
 /**
- * Avalia janelas de notícias macroeconômicas de alto impacto (adaptado de trader-news para Forex/Ouro/Crypto)
- * e choques de liquidez de abertura de sessão sem depender de API externa que possa falhar.
+ * Avalia janelas de notícias macroeconômicas (de -15 min antes até +15 min depois)
+ * combinando o calendário econômico em tempo real (1/2/3 estrelas) e o calendário institucional interno.
  */
 export function evaluateEconomicEventRisk(
   asset: string,
-  nowDate: Date = new Date()
+  nowDate: Date = new Date(),
+  externalEvents: RawExternalEconomicEvent[] = []
 ): EconomicEventRiskResult {
   const currencies = getAssetCurrencies(asset);
   const { sessionName, sessionHoursUtc } = getMarketSessionInfo(nowDate);
   const utcDay = nowDate.getUTCDay(); // 0=Dom, 6=Sab
   const utcMinutes = nowDate.getUTCHours() * 60 + nowDate.getUTCMinutes();
+  const nowMs = nowDate.getTime();
   const isCrypto =
     asset.includes("BTC") ||
     asset.includes("ETH") ||
@@ -100,13 +164,139 @@ export function evaluateEconomicEventRisk(
 
   const candidates: EconomicEvent[] = [];
 
-  // Finais de semana: Forex/Commodities ficam fechados ou em OTC
+  // 1. Eventos reais do calendário externo (ForexFactory / FairEconomy) quando disponíveis
+  let nextExternal: NextScheduledMacroEvent | null = null;
+  let bestExtDelta = Infinity;
+  let nextGlobalExternal: NextScheduledMacroEvent | null = null;
+  let bestGlobalDelta = Infinity;
+  let hasExternalEvents = false;
+
+  const buildReasonText = (
+    currency: string,
+    stars: 1 | 2 | 3,
+    isRelevant: boolean,
+    forecast?: string,
+    previous?: string
+  ): string => {
+    const stats = [
+      forecast ? `Prev: ${forecast}` : "",
+      previous ? `Ant: ${previous}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const statsSuffix = stats ? ` (${stats})` : "";
+    if (isRelevant) {
+      return stars === 3
+        ? `Pode causar picos em ${asset} · bloqueio automático -15m/+15m${statsSuffix}`
+        : `Acompanhamento em ${asset} · ${stars === 2 ? "impacto moderado" : "baixo impacto"}${statsSuffix}`;
+    }
+    return `Próximo evento global (${currency}) · não bloqueia ${asset}${statsSuffix}`;
+  };
+
+  for (let i = 0; i < externalEvents.length; i++) {
+    const raw = externalEvents[i];
+    const impact = mapExternalImpact(raw.impact);
+    if (!impact) continue;
+    const currency = (raw.country || "").trim().toUpperCase();
+    if (!currency) continue;
+    const isRelevantCurrency = currencies.includes(currency) || currency === "USD";
+
+    const eventMs = Date.parse(raw.date);
+    if (!Number.isFinite(eventMs)) continue;
+    hasExternalEvents = true;
+
+    const diffMin = Math.round((eventMs - nowMs) / 60000);
+    const evDate = new Date(eventMs);
+    const stars = impactToStars(impact);
+    const starLabel = formatStarLabel(stars);
+    const timeUtc = `${String(evDate.getUTCHours()).padStart(2, "0")}:${String(evDate.getUTCMinutes()).padStart(2, "0")} UTC`;
+    const timeRO = formatDateToRO(evDate);
+    const forecast = raw.forecast || undefined;
+    const previous = raw.previous || undefined;
+
+    if (isRelevantCurrency && diffMin >= -NEWS_WINDOW_AFTER_MINUTES && diffMin <= 90) {
+      candidates.push({
+        id: `ext-${currency}-${eventMs}-${i}`,
+        title: raw.title,
+        currency,
+        impact,
+        stars,
+        starLabel,
+        minutesToEvent: diffMin,
+        windowLabel: timeUtc,
+        eventTimeRO: timeRO,
+        description: `Notícia econômica ${starLabel} para ${currency}${forecast ? ` • Prev: ${forecast}` : ""}${previous ? ` • Ant: ${previous}` : ""}.`,
+        forecast,
+        previous,
+        source: "CALENDARIO_REAL",
+      });
+    }
+
+    if (isRelevantCurrency && diffMin >= -NEWS_WINDOW_AFTER_MINUTES && diffMin < bestExtDelta) {
+      bestExtDelta = diffMin;
+      nextExternal = {
+        title: raw.title,
+        currency,
+        impact,
+        stars,
+        starLabel,
+        timeUtc,
+        timeRO,
+        minutesUntil: diffMin,
+        forecast,
+        previous,
+        isRelevantToAsset: true,
+        reasonText: buildReasonText(currency, stars, true, forecast, previous),
+        sourceName: "ForexFactory",
+        sourceUrl: "https://www.forexfactory.com/calendar",
+      };
+    }
+
+    if (diffMin >= 0 && diffMin < bestGlobalDelta) {
+      bestGlobalDelta = diffMin;
+      nextGlobalExternal = {
+        title: raw.title,
+        currency,
+        impact,
+        stars,
+        starLabel,
+        timeUtc,
+        timeRO,
+        minutesUntil: diffMin,
+        forecast,
+        previous,
+        isRelevantToAsset: isRelevantCurrency,
+        reasonText: buildReasonText(currency, stars, isRelevantCurrency, forecast, previous),
+        sourceName: "ForexFactory",
+        sourceUrl: "https://www.forexfactory.com/calendar",
+      };
+    }
+  }
+
+  // 2. Calendário institucional interno (garante cobertura contínua mesmo offline)
+  const addInternal = (ev: Omit<EconomicEvent, "stars" | "starLabel" | "source">) => {
+    // Evita duplicar se já existe evento real na mesma moeda e janela próxima (±10 min)
+    const duplicatedByExternal = candidates.some(
+      (c) =>
+        c.source === "CALENDARIO_REAL" &&
+        c.currency === ev.currency &&
+        Math.abs(c.minutesToEvent - ev.minutesToEvent) <= 10
+    );
+    if (duplicatedByExternal) return;
+    const stars = impactToStars(ev.impact);
+    candidates.push({
+      ...ev,
+      stars,
+      starLabel: formatStarLabel(stars),
+      source: "CALENDARIO_INTERNO",
+    });
+  };
+
   if (utcDay >= 1 && utcDay <= 5) {
-    // NFP (Payroll EUA - 1ª sexta-feira do mês às 12:30 ou 13:30 UTC)
     if (isFirstFridayOfMonth(nowDate) && currencies.includes("USD")) {
       const diff = minutesDiffInDay(utcMinutes, 13, 30);
-      if (Math.abs(diff) <= 90) {
-        candidates.push({
+      if (diff >= -NEWS_WINDOW_AFTER_MINUTES && diff <= 90) {
+        addInternal({
           id: "us-nfp",
           title: "US Non-Farm Payrolls (NFP) & Desemprego",
           currency: "USD",
@@ -118,11 +308,10 @@ export function evaluateEconomicEventRisk(
       }
     }
 
-    // Janela de dados macro EUA (CPI / PPI / Vendas no Varejo / Claims: 13:30 UTC)
     if (currencies.includes("USD")) {
       const usMacroDiff = minutesDiffInDay(utcMinutes, 13, 30);
-      if (Math.abs(usMacroDiff) <= 45) {
-        candidates.push({
+      if (usMacroDiff >= -NEWS_WINDOW_AFTER_MINUTES && usMacroDiff <= 45) {
+        addInternal({
           id: "us-macro-1330",
           title: "Janela Macro EUA (CPI/PPI/Pedidos Auxílio-Desemprego)",
           currency: "USD",
@@ -133,10 +322,9 @@ export function evaluateEconomicEventRisk(
         });
       }
 
-      // Abertura de Wall Street (NYSE Equity Open: 14:30 UTC)
       const nyseOpenDiff = minutesDiffInDay(utcMinutes, 14, 30);
-      if (Math.abs(nyseOpenDiff) <= 30) {
-        candidates.push({
+      if (nyseOpenDiff >= -NEWS_WINDOW_AFTER_MINUTES && nyseOpenDiff <= 30) {
+        addInternal({
           id: "nyse-open",
           title: "Abertura de Nova York (NYSE Cash Open)",
           currency: "USD",
@@ -147,11 +335,10 @@ export function evaluateEconomicEventRisk(
         });
       }
 
-      // Janela FOMC (Quartas-feiras de decisão às 19:00 UTC)
       if (utcDay === 3) {
         const fomcDiff = minutesDiffInDay(utcMinutes, 19, 0);
-        if (Math.abs(fomcDiff) <= 60) {
-          candidates.push({
+        if (fomcDiff >= -NEWS_WINDOW_AFTER_MINUTES && fomcDiff <= 60) {
+          addInternal({
             id: "us-fomc",
             title: "Janela FOMC / Ata do Federal Reserve",
             currency: "USD",
@@ -164,11 +351,10 @@ export function evaluateEconomicEventRisk(
       }
     }
 
-    // Abertura de Londres (08:00 UTC)
     if (currencies.includes("EUR") || currencies.includes("GBP")) {
       const londonDiff = minutesDiffInDay(utcMinutes, 8, 0);
-      if (Math.abs(londonDiff) <= 25) {
-        candidates.push({
+      if (londonDiff >= -NEWS_WINDOW_AFTER_MINUTES && londonDiff <= 25) {
+        addInternal({
           id: "london-open",
           title: "Abertura da Sessão Europeia (Londres/Frankfurt)",
           currency: currencies.includes("EUR") ? "EUR" : "GBP",
@@ -180,11 +366,10 @@ export function evaluateEconomicEventRisk(
       }
     }
 
-    // Fechamento diário / Rollover bancário (21:55 - 22:05 UTC)
     if (!isCrypto) {
       const rolloverDiff = minutesDiffInDay(utcMinutes, 22, 0);
-      if (Math.abs(rolloverDiff) <= 15) {
-        candidates.push({
+      if (isWithinNewsAlertWindow(rolloverDiff)) {
+        addInternal({
           id: "fx-rollover",
           title: "Rollover Bancário Diário (Spread Alargado)",
           currency: currencies[0] || "USD",
@@ -197,17 +382,34 @@ export function evaluateEconomicEventRisk(
     }
   }
 
+  // Anexa eventTimeRO onde ainda não estiver preenchido
+  for (const ev of candidates) {
+    if (!ev.eventTimeRO) {
+      const match = /^(\d{2}):(\d{2})/.exec(ev.windowLabel);
+      if (match) {
+        ev.eventTimeRO = formatUtcToRO(Number(match[1]), Number(match[2]));
+      }
+    }
+  }
+
   candidates.sort((a, b) => Math.abs(a.minutesToEvent) - Math.abs(b.minutesToEvent));
 
-  const activeHighImpact = candidates.find(
-    (ev) => ev.impact === "3_TOUROS" && Math.abs(ev.minutesToEvent) <= 15
-  ) ?? null;
+  // Janela de aviso obrigatória: 15 minutos antes até 15 minutos depois [-15, +15]
+  const activeWindowEvents = candidates
+    .filter((ev) => isWithinNewsAlertWindow(ev.minutesToEvent))
+    .sort((a, b) => {
+      if (b.stars !== a.stars) return b.stars - a.stars;
+      return Math.abs(a.minutesToEvent) - Math.abs(b.minutesToEvent);
+    });
 
-  const activeMediumImpact = candidates.find(
-    (ev) => Math.abs(ev.minutesToEvent) <= 10
-  ) ?? null;
+  const activeHighImpact =
+    activeWindowEvents.find((ev) => ev.impact === "3_TOUROS") ?? null;
 
-  const activeEvent = activeHighImpact ?? activeMediumImpact ?? candidates[0] ?? null;
+  const activeMediumImpact =
+    activeWindowEvents.find((ev) => ev.impact === "2_TOUROS") ?? null;
+
+  const activeEvent = activeWindowEvents[0] ?? candidates[0] ?? null;
+  const isInNewsWindow = activeWindowEvents.length > 0;
 
   const shouldBlockSignals = activeHighImpact !== null;
   const riskLevel: MacroRiskLevel = activeHighImpact
@@ -216,21 +418,12 @@ export function evaluateEconomicEventRisk(
     ? "MEDIUM"
     : "LOW";
 
-  // Anexa eventTimeRO nos candidatos ativos ANTES de montar o texto do motivo
-  for (const ev of candidates) {
-    const match = /^(\d{2}):(\d{2})/.exec(ev.windowLabel);
-    if (match) {
-      ev.eventTimeRO = formatUtcToRO(Number(match[1]), Number(match[2]));
-    }
-  }
-
   const reason = activeHighImpact
-    ? `Evento 3 Touros próximo (${activeHighImpact.title} às ${activeHighImpact.eventTimeRO || activeHighImpact.windowLabel})`
-    : activeMediumImpact
-    ? `Pico de liquidez (${activeMediumImpact.title} às ${activeMediumImpact.eventTimeRO || activeMediumImpact.windowLabel})`
+    ? `Notícia ${activeHighImpact.starLabel} (${activeHighImpact.title} às ${activeHighImpact.eventTimeRO || activeHighImpact.windowLabel})`
+    : activeWindowEvents[0]
+    ? `Notícia ${activeWindowEvents[0].starLabel} (${activeWindowEvents[0].title} às ${activeWindowEvents[0].eventTimeRO || activeWindowEvents[0].windowLabel})`
     : null;
 
-  // Calcula sempre a PRÓXIMA janela macro agendada (em horário de Porto Velho / RO) para exibir no painel
   const dailySchedule: Array<{
     hour: number;
     min: number;
@@ -286,36 +479,86 @@ export function evaluateEconomicEventRisk(
     },
   ];
 
-  let nextScheduledEvent: NextScheduledMacroEvent | null = null;
-  if (utcDay >= 1 && utcDay <= 5) {
+  // Se o evento do ativo atual estiver longe (>2h) e houver notícia global mais próxima no calendário real, mostra a mais próxima sem deixar de explicar o motivo
+  let nextScheduledEvent: NextScheduledMacroEvent | null = nextExternal;
+  if (
+    nextGlobalExternal &&
+    (!nextScheduledEvent ||
+      (nextScheduledEvent.minutesUntil > 120 &&
+        nextGlobalExternal.minutesUntil < nextScheduledEvent.minutesUntil))
+  ) {
+    nextScheduledEvent = nextGlobalExternal;
+  }
+  if (!nextScheduledEvent && utcDay >= 1 && utcDay <= 5) {
     const applicable = dailySchedule.filter((s) => s.applies);
     let bestDelta = Infinity;
     for (const s of applicable) {
       let delta = minutesDiffInDay(utcMinutes, s.hour, s.min);
-      if (delta < -15) delta += 24 * 60; // próximo dia útil
+      if (delta < -15) delta += 24 * 60;
       if (delta < bestDelta) {
         bestDelta = delta;
+        const stars = impactToStars(s.impact);
         nextScheduledEvent = {
           title: s.title,
           currency: s.currency,
           impact: s.impact,
+          stars,
+          starLabel: formatStarLabel(stars),
           timeUtc: `${String(s.hour).padStart(2, "0")}:${String(s.min).padStart(2, "0")} UTC`,
           timeRO: formatUtcToRO(s.hour, s.min),
           minutesUntil: delta,
+          isRelevantToAsset: true,
+          reasonText: `Janela institucional recorrente para ${s.currency} (calendário interno)`,
+          sourceName: "Calendário Interno",
+          sourceUrl: "https://br.investing.com/economic-calendar",
         };
       }
     }
   }
 
+  const utcHour = nowDate.getUTCHours();
+  const isOverlapSession = utcHour >= 12 && utcHour < 16;
+  const isAsiaSession = utcHour >= 21 || utcHour < 7;
+  const isLateNightUtc = utcHour >= 2 && utcHour < 7;
+  const isWeekend = utcDay === 0 || utcDay === 6;
+
+  let liquidityTier: "HIGH" | "NORMAL" | "LOW" = "NORMAL";
+  if (isCrypto) {
+    if (isWeekend || isLateNightUtc) {
+      liquidityTier = "LOW";
+    } else if (isOverlapSession) {
+      liquidityTier = "HIGH";
+    }
+  } else {
+    if (isAsiaSession) {
+      liquidityTier = "LOW";
+    } else if (isOverlapSession) {
+      liquidityTier = "HIGH";
+    }
+  }
+
+  const liquidityLabel =
+    liquidityTier === "HIGH"
+      ? `Liquidez Alta (${sessionName})`
+      : liquidityTier === "LOW"
+      ? `Liquidez Reduzida (${isCrypto && isWeekend ? "Fim de Semana Cripto" : sessionName})`
+      : `Liquidez Normal (${sessionName})`;
+
   return {
     riskLevel,
     shouldBlockSignals,
+    isInNewsWindow,
     sessionName,
     sessionHoursUtc,
+    liquidityTier,
+    liquidityLabel,
     activeEvent,
+    activeWindowEvents,
     upcomingEvents: candidates,
     nextScheduledEvent,
-    calendarSource: "Calendário Institucional Interno (horários oficiais NFP/CPI/FOMC/Aberturas)",
+    calendarSource: hasExternalEvents
+      ? "Calendário Econômico ao Vivo (ForexFactory) + Janelas Institucionais"
+      : "Calendário Institucional Interno (horários oficiais NFP/CPI/FOMC/Aberturas)",
     reason,
   };
 }

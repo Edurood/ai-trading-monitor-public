@@ -50,6 +50,10 @@ export interface CronQualityGateInput {
   realMacroTrend?: string | null;
   realMacroAligned?: boolean;
   patternGroupId?: string | null;
+  correlationAligned?: boolean;
+  correlationNote?: string | null;
+  liquidityTier?: "HIGH" | "NORMAL" | "LOW";
+  zoneExhausted?: boolean;
 }
 
 export interface CronQualityGateResult {
@@ -95,6 +99,29 @@ export function evaluateCronSignalQuality(
   // 1. Trava universal de mercado sujo/travado (CHOP >= 50 -> 40% WR real vs 70,3% abaixo de 50)
   if (chop !== null && chop >= 50) {
     return { allowed: false, reason: "chop_elevado_mercado_sujo", isCrypto: crypto };
+  }
+
+  const isInstitutionalReversalGroup =
+    input.patternGroupId === "SMC_STRUCTURE" ||
+    input.patternGroupId === "INSTITUTIONAL_DEFENSE";
+
+  // 1a. Blindagens Estruturais: Exaustão de Zona (3+ toques), Correlação Externa (BTC/DXY) e Liquidez de Sessão
+  if (input.zoneExhausted === true && input.confidence < 86) {
+    return { allowed: false, reason: "zona_exaurida_multiplos_toques", isCrypto: crypto };
+  }
+  if (input.correlationAligned === false) {
+    // Reversões de liquidez/POC (SMC Sweep e Defesa Institucional) podem descolar com alta confiança (>=75);
+    // RSI+Bollinger e tendência/Sniper contra BTC ou DXY são barrados para evitar faca caindo.
+    const cryptoCut = isInstitutionalReversalGroup ? 75 : 90;
+    if (crypto && input.confidence < cryptoCut) {
+      return { allowed: false, reason: "correlacao_btc_oposta", isCrypto: true };
+    }
+    if (!crypto && input.confidence < 86) {
+      return { allowed: false, reason: "correlacao_dxy_oposta", isCrypto: false };
+    }
+  }
+  if (input.liquidityTier === "LOW" && input.confidence < 75) {
+    return { allowed: false, reason: "sessao_baixa_liquidez", isCrypto: crypto };
   }
 
   // 1b. Grupos especializados calibrados (RSI+Bollinger, SMC Sweep e Defesa Institucional): não exigem Tendência Forte nem ADX>=22,

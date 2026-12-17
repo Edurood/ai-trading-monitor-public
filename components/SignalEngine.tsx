@@ -126,6 +126,7 @@ export type SignalResult = {
     flow: number;
     total: number;
     summary: string;
+    headroomSummary?: string;
     silencedIndicators: string[];
   };
 };
@@ -2130,6 +2131,15 @@ export function analyzeSignal({
   );
   const uniqueSilenced = Array.from(new Set(silencedIndicators));
   const adxLabel = marketRegime ? marketRegime.adx.toFixed(1) : "N/A";
+  const resSpaceStr =
+    headroom?.resistanceAtr !== null && headroom?.resistanceAtr !== undefined
+      ? `+${headroom.resistanceAtr.toFixed(2)}×ATR`
+      : "Livre";
+  const supSpaceStr =
+    headroom?.supportAtr !== null && headroom?.supportAtr !== undefined
+      ? `-${headroom.supportAtr.toFixed(2)}×ATR`
+      : "Livre";
+  const headroomSummary = `Espaço Livre -> Resistência: ${resSpaceStr} | Suporte: ${supSpaceStr}`;
   const fourPillars = {
     contextMode: adxContextMode,
     direction: pillarDirection,
@@ -2138,6 +2148,7 @@ export function analyzeSignal({
     flow: pillarFlow,
     total: pillarTotal,
     silencedIndicators: uniqueSilenced,
+    headroomSummary,
     summary:
       `Modo ${adxContextMode} (ADX ${adxLabel}) · Placar ${pillarTotal}/4.5 ` +
       `[Dir ${pillarDirection}/1 | Loc ${pillarLocation}/1.5 | Mom ${pillarMomentum}/1 | Fluxo ${pillarFlow}/1]` +

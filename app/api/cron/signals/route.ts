@@ -835,6 +835,10 @@ async function handleCronExecution(req: NextRequest) {
           realMacroTrend: item.realMacroTrend,
           realMacroAligned: item.realMacroAligned,
           patternGroupId: item.patternGroupId,
+          correlationAligned: item.correlationAligned,
+          correlationNote: item.correlationNote,
+          liquidityTier: item.liquidityTier,
+          zoneExhausted: Boolean(item.zoneExhaustionWarning),
         });
         if (
           preScore >= preMinScore &&
@@ -871,6 +875,12 @@ async function handleCronExecution(req: NextRequest) {
             chopValue: item.chopValue,
             pillarsSummary: item.fourPillarsSummary,
             regimeSummary: item.regimeLabel,
+            sessionLiquiditySummary: item.liquidityLabel || item.sessionName,
+            correlationSummary: item.correlationNote,
+            headroomSummary: item.headroomSummary,
+            zoneHealthSummary:
+              item.zoneExhaustionWarning ||
+              (item.nearestZoneTouches ? `${item.nearestZoneTouches} toque(s) recente(s)` : undefined),
             topConfluences: item.liveFormingConfluences?.length ? item.liveFormingConfluences : item.topConfluences,
             historicalMemorySummary: preMemorySummary,
             recentCandles: assetCandles,
@@ -1018,6 +1028,12 @@ async function handleCronExecution(req: NextRequest) {
                 chopValue: item.chopValue,
                 pillarsSummary: item.fourPillarsSummary,
                 regimeSummary: item.regimeLabel,
+                sessionLiquiditySummary: item.liquidityLabel || item.sessionName,
+                correlationSummary: item.correlationNote,
+                headroomSummary: item.headroomSummary,
+                zoneHealthSummary:
+                  item.zoneExhaustionWarning ||
+                  (item.nearestZoneTouches ? `${item.nearestZoneTouches} toque(s) recente(s)` : undefined),
                 topConfluences: micro.reasons,
                 bayesianTrustLabel: microBayesian.trustLabel,
                 historicalMemorySummary: buildAssetMemorySummary(outcomeSamples, item.asset, "M1"),
@@ -1198,6 +1214,10 @@ async function handleCronExecution(req: NextRequest) {
         realMacroTrend: item.realMacroTrend,
         realMacroAligned: item.realMacroAligned,
         patternGroupId: item.patternGroupId,
+        correlationAligned: item.correlationAligned,
+        correlationNote: item.correlationNote,
+        liquidityTier: item.liquidityTier,
+        zoneExhausted: Boolean(item.zoneExhaustionWarning),
       });
       if (!qualityGate.allowed) {
         bumpSkip(qualityGate.reason || "filtro_qualidade_cron");
@@ -1271,6 +1291,12 @@ async function handleCronExecution(req: NextRequest) {
           chopValue: item.chopValue,
           pillarsSummary: item.fourPillarsSummary,
           regimeSummary: item.regimeLabel,
+          sessionLiquiditySummary: item.liquidityLabel || item.sessionName,
+          correlationSummary: item.correlationNote,
+          headroomSummary: item.headroomSummary,
+          zoneHealthSummary:
+            item.zoneExhaustionWarning ||
+            (item.nearestZoneTouches ? `${item.nearestZoneTouches} toque(s) recente(s)` : undefined),
           topConfluences: item.topConfluences,
           bayesianTrustLabel: bayesian.trustLabel,
           historicalMemorySummary: buildAssetMemorySummary(outcomeSamples, item.asset, tf),

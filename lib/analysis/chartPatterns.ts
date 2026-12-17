@@ -80,11 +80,36 @@ export interface AccumulationPattern {
   label: string;
 }
 
+export interface DoubleReversalPattern {
+  type: "TOPO_DUPLO" | "FUNDO_DUPLO";
+  firstPeakIndex: number;
+  secondPeakIndex: number;
+  levelPrice: number;
+  necklinePrice: number;
+  isNecklineBroken: boolean;
+  direction: "COMPRA" | "VENDA";
+  confidence: number;
+}
+
+export interface HeadAndShouldersPattern {
+  type: "OCO" | "OCOI";
+  leftShoulderIndex: number;
+  headIndex: number;
+  rightShoulderIndex: number;
+  headPrice: number;
+  necklinePrice: number;
+  isNecklineBroken: boolean;
+  direction: "COMPRA" | "VENDA";
+  confidence: number;
+}
+
 export interface ChartPatternsResult {
   channel: ChannelPattern | null;
   accumulation: AccumulationPattern | null;
   flag: FlagPattern | null;
   triangle: TrianglePattern | null;
+  doublePattern?: DoubleReversalPattern | null;
+  headAndShoulders?: HeadAndShouldersPattern | null;
   evidences: Evidence[];
 }
 
@@ -134,6 +159,8 @@ export function analyzeChartPatterns(
     accumulation: null,
     flag: null,
     triangle: null,
+    doublePattern: null,
+    headAndShoulders: null,
     evidences: [],
   };
 
@@ -710,11 +737,222 @@ export function analyzeChartPatterns(
     }
   }
 
+  // 5. TOPO DUPLO / FUNDO DUPLO E OCO / OCOI (Causal sem lookahead)
+  let doublePattern: DoubleReversalPattern | null = null;
+  let headAndShoulders: HeadAndShouldersPattern | null = null;
+
+  const last14 = slice.slice(-14);
+  const localAtr =
+    last14.reduce((sum, c) => sum + Math.max(0, Number(c.high) - Number(c.low)), 0) /
+    (last14.length || 1);
+  const safeAtr = localAtr > 0 ? localAtr : currentClose * 0.001;
+  const openPrice = Number(currentCandle.open);
+  const lastIdx = slice.length - 1;
+
+  if (highs.length >= 2) {
+    const h2 = highs[highs.length - 1];
+    const h1 = highs[highs.length - 2];
+    const barGap = h2.index - h1.index;
+    const peakTolerance = Math.max(safeAtr * 0.48, h1.price * 0.0012);
+    if (barGap >= 4 && lastIdx - h2.index <= 8 && Math.abs(h1.price - h2.price) <= peakTolerance) {
+      let neckline = Infinity;
+      for (let idx = h1.index; idx <= h2.index; idx++) {
+        neckline = Math.min(neckline, Number(slice[idx].low));
+      }
+      const height = Math.max(h1.price, h2.price) - neckline;
+      if (height >= safeAtr * 1.1) {
+        const broken = currentClose <= neckline;
+        const rejectingPeak = lastIdx - h2.index <= 3 && currentClose <= openPrice;
+        if (broken || rejectingPeak) {
+          doublePattern = {
+            type: "TOPO_DUPLO",
+            firstPeakIndex: h1.index,
+            secondPeakIndex: h2.index,
+            levelPrice: Number(((h1.price + h2.price) / 2).toFixed(6)),
+            necklinePrice: Number(neckline.toFixed(6)),
+            isNecklineBroken: broken,
+            direction: "VENDA",
+            confidence: broken ? 86 : 79,
+          };
+          evidences.push({
+            id: `double-top-${lastIdx}`,
+            type: "CHART_PATTERN",
+            direction: "BEARISH",
+            strength: broken ? 86 : 78,
+            confidence: broken ? 0.86 : 0.78,
+            source: "market_structure_detector",
+            occurrenceIndex: h2.index,
+            confirmationIndex: lastIdx,
+            analysisRange: { startIndex: h1.index, endIndex: lastIdx },
+            observableAt: currentCandle.datetime,
+            isConfirmed: true,
+            priceLevel: doublePattern.levelPrice,
+            independent: true,
+            metadata: { pattern: "Topo Duplo (Double Top)", neckline },
+          });
+        }
+      }
+    }
+  }
+
+  if (!doublePattern && lows.length >= 2) {
+    const l2 = lows[lows.length - 1];
+    const l1 = lows[lows.length - 2];
+    const barGap = l2.index - l1.index;
+    const bottomTolerance = Math.max(safeAtr * 0.48, l1.price * 0.0012);
+    if (barGap >= 4 && lastIdx - l2.index <= 8 && Math.abs(l1.price - l2.price) <= bottomTolerance) {
+      let neckline = -Infinity;
+      for (let idx = l1.index; idx <= l2.index; idx++) {
+        neckline = Math.max(neckline, Number(slice[idx].high));
+      }
+      const height = neckline - Math.min(l1.price, l2.price);
+      if (height >= safeAtr * 1.1) {
+        const broken = currentClose >= neckline;
+        const rejectingBottom = lastIdx - l2.index <= 3 && currentClose >= openPrice;
+        if (broken || rejectingBottom) {
+          doublePattern = {
+            type: "FUNDO_DUPLO",
+            firstPeakIndex: l1.index,
+            secondPeakIndex: l2.index,
+            levelPrice: Number(((l1.price + l2.price) / 2).toFixed(6)),
+            necklinePrice: Number(neckline.toFixed(6)),
+            isNecklineBroken: broken,
+            direction: "COMPRA",
+            confidence: broken ? 86 : 79,
+          };
+          evidences.push({
+            id: `double-bottom-${lastIdx}`,
+            type: "CHART_PATTERN",
+            direction: "BULLISH",
+            strength: broken ? 86 : 78,
+            confidence: broken ? 0.86 : 0.78,
+            source: "market_structure_detector",
+            occurrenceIndex: l2.index,
+            confirmationIndex: lastIdx,
+            analysisRange: { startIndex: l1.index, endIndex: lastIdx },
+            observableAt: currentCandle.datetime,
+            isConfirmed: true,
+            priceLevel: doublePattern.levelPrice,
+            independent: true,
+            metadata: { pattern: "Fundo Duplo (Double Bottom)", neckline },
+          });
+        }
+      }
+    }
+  }
+
+  // OCO (Ombro-Cabeça-Ombro) e OCOI (OCO Invertido)
+  if (highs.length >= 3) {
+    const rs = highs[highs.length - 1];
+    const head = highs[highs.length - 2];
+    const ls = highs[highs.length - 3];
+    const shoulderTol = Math.max(safeAtr * 0.75, head.price * 0.0025);
+    if (
+      lastIdx - rs.index <= 10 &&
+      head.price > ls.price + safeAtr * 0.35 &&
+      head.price > rs.price + safeAtr * 0.35 &&
+      Math.abs(ls.price - rs.price) <= shoulderTol
+    ) {
+      let v1 = Infinity;
+      let v2 = Infinity;
+      for (let idx = ls.index; idx <= head.index; idx++) v1 = Math.min(v1, Number(slice[idx].low));
+      for (let idx = head.index; idx <= rs.index; idx++) v2 = Math.min(v2, Number(slice[idx].low));
+      const neckline = (v1 + v2) / 2;
+      if (Number.isFinite(neckline) && head.price - neckline >= safeAtr * 1.2) {
+        const broken = currentClose <= neckline;
+        const rejectingRight = lastIdx - rs.index <= 3 && currentClose <= openPrice;
+        if (broken || rejectingRight) {
+          headAndShoulders = {
+            type: "OCO",
+            leftShoulderIndex: ls.index,
+            headIndex: head.index,
+            rightShoulderIndex: rs.index,
+            headPrice: Number(head.price.toFixed(6)),
+            necklinePrice: Number(neckline.toFixed(6)),
+            isNecklineBroken: broken,
+            direction: "VENDA",
+            confidence: broken ? 87 : 79,
+          };
+          evidences.push({
+            id: `oco-${lastIdx}`,
+            type: "CHART_PATTERN",
+            direction: "BEARISH",
+            strength: broken ? 87 : 78,
+            confidence: broken ? 0.87 : 0.78,
+            source: "market_structure_detector",
+            occurrenceIndex: rs.index,
+            confirmationIndex: lastIdx,
+            analysisRange: { startIndex: ls.index, endIndex: lastIdx },
+            observableAt: currentCandle.datetime,
+            isConfirmed: true,
+            priceLevel: headAndShoulders.necklinePrice,
+            independent: true,
+            metadata: { pattern: "OCO (Ombro-Cabeça-Ombro)", neckline },
+          });
+        }
+      }
+    }
+  }
+
+  if (!headAndShoulders && lows.length >= 3) {
+    const rs = lows[lows.length - 1];
+    const head = lows[lows.length - 2];
+    const ls = lows[lows.length - 3];
+    const shoulderTol = Math.max(safeAtr * 0.75, head.price * 0.0025);
+    if (
+      lastIdx - rs.index <= 10 &&
+      head.price < ls.price - safeAtr * 0.35 &&
+      head.price < rs.price - safeAtr * 0.35 &&
+      Math.abs(ls.price - rs.price) <= shoulderTol
+    ) {
+      let p1 = -Infinity;
+      let p2 = -Infinity;
+      for (let idx = ls.index; idx <= head.index; idx++) p1 = Math.max(p1, Number(slice[idx].high));
+      for (let idx = head.index; idx <= rs.index; idx++) p2 = Math.max(p2, Number(slice[idx].high));
+      const neckline = (p1 + p2) / 2;
+      if (Number.isFinite(neckline) && neckline - head.price >= safeAtr * 1.2) {
+        const broken = currentClose >= neckline;
+        const rejectingRight = lastIdx - rs.index <= 3 && currentClose >= openPrice;
+        if (broken || rejectingRight) {
+          headAndShoulders = {
+            type: "OCOI",
+            leftShoulderIndex: ls.index,
+            headIndex: head.index,
+            rightShoulderIndex: rs.index,
+            headPrice: Number(head.price.toFixed(6)),
+            necklinePrice: Number(neckline.toFixed(6)),
+            isNecklineBroken: broken,
+            direction: "COMPRA",
+            confidence: broken ? 87 : 79,
+          };
+          evidences.push({
+            id: `ocoi-${lastIdx}`,
+            type: "CHART_PATTERN",
+            direction: "BULLISH",
+            strength: broken ? 87 : 78,
+            confidence: broken ? 0.87 : 0.78,
+            source: "market_structure_detector",
+            occurrenceIndex: rs.index,
+            confirmationIndex: lastIdx,
+            analysisRange: { startIndex: ls.index, endIndex: lastIdx },
+            observableAt: currentCandle.datetime,
+            isConfirmed: true,
+            priceLevel: headAndShoulders.necklinePrice,
+            independent: true,
+            metadata: { pattern: "OCOI (Ombro-Cabeça-Ombro Invertido)", neckline },
+          });
+        }
+      }
+    }
+  }
+
   return {
     channel,
     accumulation,
     flag,
     triangle,
+    doublePattern,
+    headAndShoulders,
     evidences,
   };
 }

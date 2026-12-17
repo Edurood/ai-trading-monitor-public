@@ -37,6 +37,10 @@ export interface ActiveJudgeInput {
   chopValue?: number;
   pillarsSummary?: string;
   regimeSummary?: string;
+  sessionLiquiditySummary?: string;
+  correlationSummary?: string;
+  headroomSummary?: string;
+  zoneHealthSummary?: string;
   topConfluences: string[];
   bayesianTrustLabel?: string;
   historicalMemorySummary?: string;
@@ -365,13 +369,19 @@ Sua função é ser CIRÚRGICA: qualidade e leitura limpa das velas valem mais q
 
 CANDIDATO ATUAL (${stageHeading}):
 - Ativo: ${input.asset} (${input.timeframe}) | Direção: ${input.direction}
-- Preço atual: ${input.price.toFixed(input.decimals)}
-- Score: ${input.score}/100 | Confiança: ${input.confidence}%
+- Preço atual: ${input.price.toFixed(input.decimals)} | Score: ${input.score}/100 | Confiança: ${input.confidence}%
+[1. AMBIENTE (SESSÃO & LIQUIDEZ)]: ${input.sessionLiquiditySummary || "Sessão regular"} | Sem bloqueio de notícia crítica 3★ ativo
+[2. CORRELAÇÃO EXTERNA (BTC/DXY)]: ${input.correlationSummary || "Sem conflito externo"}
+[3. ESTRUTURA & ZONA (PRICE ACTION)]:
 - Macro Real (${input.realMacroTimeframe || "HTF"}): ${input.realMacroTrend || "N/A"} (Alinhado: ${input.realMacroAligned ? "SIM" : "NÃO"})
-- Contexto & Dossiê 4 Pilares (Pré-Filtrado Camada 2/3): ${input.pillarsSummary || "Não calculado"}${input.regimeSummary ? ` | Regime: ${input.regimeSummary}` : ""}
 - Zonas Institucionais (DonForex SRZ/Diagonais + Admiral H1/H4/D1 + Girassol + Fibo + Volume POC): ${input.institutionalZoneSummary || "Sem cluster"} (Famílias convergentes: ${input.institutionalClusterStrength ?? 0}/5)
+- Saúde da Zona (Toques): ${input.zoneHealthSummary || "Sem sinal de exaustão por múltiplos toques"}
+[4. CONFLUÊNCIA TÉCNICA (INDICADORES & 4 PILARES)]:
+- Contexto & Dossiê 4 Pilares (Pré-Filtrado Camada 2/3): ${input.pillarsSummary || "Não calculado"}${input.regimeSummary ? ` | Regime: ${input.regimeSummary}` : ""}
 - Indicadores: RSI=${input.rsiValue ?? "N/A"} | ADX=${input.adxValue ?? "N/A"} | CHOP=${input.chopValue ?? "N/A"}
 - Confluências: ${input.topConfluences.join(" • ") || "Nenhuma"}
+[5. ASSIMETRIA (RISCO-RETORNO & ESPAÇO LIVRE)]: ${input.headroomSummary || (input.wallObstacle ? `Obstáculo: ${input.wallObstacle}` : "Sem parede imediata")}
+[6. GATILHO FECHADO & MEMÓRIA REAL]:
 - Histórico Bayesiano: ${input.bayesianTrustLabel || "Em observação"}
 - Memória Real do Histórico (Supabase): ${input.historicalMemorySummary || "Sem histórico auditado ainda"}
 - Últimas 10 velas fechadas: ${candlesCompact || "Indisponível"}

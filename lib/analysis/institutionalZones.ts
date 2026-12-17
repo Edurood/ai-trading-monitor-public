@@ -43,6 +43,11 @@ export interface InstitutionalZoneConfluence {
   callWallObstacle: string | null;
   /** Parede forte imediatamente ABAIXO do preço que atrapalha PUT (< 0.75×ATR) */
   putWallObstacle: string | null;
+  /** Zona de suporte/resistência exaurida por 3+ toques recentes consecutivos */
+  callZoneExhausted?: boolean;
+  putZoneExhausted?: boolean;
+  nearestZoneTouches?: number;
+  zoneExhaustionWarning?: string | null;
   /** Qualidade da última vela consolidada (pavio de defesa real vs corpo esticado) */
   triggerCandleQuality: TriggerCandleQuality;
   /** Resumo curto pronto para painel lateral, Telegram e IA Juíza */
@@ -70,6 +75,10 @@ export function analyzeInstitutionalZones(
     putZoneHits: [],
     callWallObstacle: null,
     putWallObstacle: null,
+    callZoneExhausted: false,
+    putZoneExhausted: false,
+    nearestZoneTouches: 0,
+    zoneExhaustionWarning: null,
     triggerCandleQuality: "NEUTRAL",
     summary: "Sem cluster institucional próximo",
     levels: {
@@ -146,8 +155,12 @@ export function analyzeInstitutionalZones(
   const putZoneHits: string[] = [];
   let callWallObstacle: string | null = null;
   let putWallObstacle: string | null = null;
+  let callZoneExhausted = false;
+  let putZoneExhausted = false;
+  let nearestZoneTouches = 0;
+  let zoneExhaustionWarning: string | null = null;
 
-  // 1) DONFOREX PERFECT ZONES (Oferta/Demanda testada com peso W)
+  // 1) DONFOREX PERFECT ZONES (Oferta/Demanda testada com peso W + detecção de exaustão 3+ toques recentes)
   const dfSup = df?.closestSupport ?? null;
   const dfRes = df?.closestResistance ?? null;
 
@@ -157,12 +170,18 @@ export function analyzeInstitutionalZones(
       (close >= dfSup.priceCenter && close - dfSup.priceMax <= proximityBand);
 
     if (insideOrTouchingSup) {
-      callFamilies.add("DONFOREX");
-      callZoneHits.push(`DonForex Suporte (W:${dfSup.weight})`);
+      nearestZoneTouches = Math.max(nearestZoneTouches, dfSup.recentTouches ?? dfSup.weight);
+      if (dfSup.isExhausted) {
+        callZoneExhausted = true;
+        zoneExhaustionWarning = `Suporte DonForex exaurido (${dfSup.recentTouches} toques recentes — risco de rompimento)`;
+      } else {
+        callFamilies.add("DONFOREX");
+        callZoneHits.push(`DonForex Suporte (W:${dfSup.weight})`);
+      }
     }
-    // Se estamos vendendo (PUT) com um DonForex Suporte forte logo abaixo (< 0.75×ATR), é parede!
+    // Se estamos vendendo (PUT) com um DonForex Suporte forte não-exaurido logo abaixo (< 0.75×ATR), é parede!
     const distBelow = close - dfSup.priceMax;
-    if (dfSup.weight >= 3 && distBelow > 0 && distBelow < wallThreshold) {
+    if (!dfSup.isExhausted && dfSup.weight >= 3 && distBelow > 0 && distBelow < wallThreshold) {
       putWallObstacle = `DonForex Suporte forte (W:${dfSup.weight}) a ${(distBelow / safeAtr).toFixed(2)}×ATR abaixo`;
     }
   }
@@ -173,12 +192,18 @@ export function analyzeInstitutionalZones(
       (close <= dfRes.priceCenter && dfRes.priceMin - close <= proximityBand);
 
     if (insideOrTouchingRes) {
-      putFamilies.add("DONFOREX");
-      putZoneHits.push(`DonForex Resistência (W:${dfRes.weight})`);
+      nearestZoneTouches = Math.max(nearestZoneTouches, dfRes.recentTouches ?? dfRes.weight);
+      if (dfRes.isExhausted) {
+        putZoneExhausted = true;
+        zoneExhaustionWarning = `Resistência DonForex exaurida (${dfRes.recentTouches} toques recentes — risco de rompimento)`;
+      } else {
+        putFamilies.add("DONFOREX");
+        putZoneHits.push(`DonForex Resistência (W:${dfRes.weight})`);
+      }
     }
-    // Se estamos comprando (CALL) com um DonForex Resistência forte logo acima (< 0.75×ATR), é parede!
+    // Se estamos comprando (CALL) com um DonForex Resistência forte não-exaurida logo acima (< 0.75×ATR), é parede!
     const distAbove = dfRes.priceMin - close;
-    if (dfRes.weight >= 3 && distAbove > 0 && distAbove < wallThreshold) {
+    if (!dfRes.isExhausted && dfRes.weight >= 3 && distAbove > 0 && distAbove < wallThreshold) {
       callWallObstacle = `DonForex Resistência forte (W:${dfRes.weight}) a ${(distAbove / safeAtr).toFixed(2)}×ATR acima`;
     }
   }
@@ -377,6 +402,10 @@ export function analyzeInstitutionalZones(
     putZoneHits,
     callWallObstacle,
     putWallObstacle,
+    callZoneExhausted,
+    putZoneExhausted,
+    nearestZoneTouches,
+    zoneExhaustionWarning,
     triggerCandleQuality,
     summary: summaryParts.length > 0 ? summaryParts.join(" | ") : "Sem cluster institucional próximo",
     levels: {

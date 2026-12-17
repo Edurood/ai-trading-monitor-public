@@ -7,6 +7,7 @@
 
 import { analyzeMarketSnapshot, sortCandles, type Candle } from "@/components/AnalysisPipeline";
 import { analyzeTrend } from "@/components/TrendAnalysis";
+import { isCryptoAsset } from "@/lib/analysis/cronQualityGate";
 import { evaluateEconomicEventRisk } from "@/lib/analysis/economicCalendar";
 import {
   evaluateEntryTimingWindow,
@@ -82,6 +83,15 @@ export interface ScreenerAssetItem {
   adxValue?: number;
   chopValue?: number;
   fourPillarsSummary?: string;
+  sessionName?: string;
+  liquidityTier?: "HIGH" | "NORMAL" | "LOW";
+  liquidityLabel?: string;
+  headroomSummary?: string;
+  zoneExhaustionWarning?: string | null;
+  nearestZoneTouches?: number;
+  correlationLeader?: string;
+  correlationAligned?: boolean;
+  correlationNote?: string;
   /** Expiração rápida inteligente para Ebinex (ex.: "2–3 min (M1 dentro do M5)" ou "5 min (1 vela M5)") */
   recommendedExpirationCandles?: number;
   recommendedExpirationLabel?: string;
@@ -152,6 +162,11 @@ const m5ZoneContextCache = new Map<
   string,
   { timestamp: number; trend: "ALTA" | "BAIXA" | "LATERAL"; zones: InstitutionalZoneConfluence }
 >();
+const m15ZoneContextCache = new Map<
+  string,
+  { timestamp: number; trend: "ALTA" | "BAIXA" | "LATERAL"; zones: InstitutionalZoneConfluence }
+>();
+const M15_ZONE_CACHE_TTL_MS = 15 * 60 * 1000; // Atualiza zonas principais M15 a cada 15 min
 
 /**
  * Detecta fechamento de fim de semana do mercado Forex/Ouro/DXY (Sex 22:00 UTC até Dom 21:50 UTC).
@@ -427,10 +442,17 @@ async function scanSingleAsset(
     asset,
   });
 
-  // Reaproveita zonas de M5 no cache sempre que M5 rodar (zero fetch/CPU extra quando M1 consultar!)
+  // Reaproveita zonas de M5 e M15 no cache sempre que M5/M15 rodarem (zero fetch/CPU extra!)
   if (timeframe === "M5") {
     if (m5ZoneContextCache.size > 80) m5ZoneContextCache.clear();
     m5ZoneContextCache.set(asset, {
+      timestamp: Date.now(),
+      trend: closedAnalysis.trend.direction,
+      zones: closedAnalysis.institutionalZones,
+    });
+  } else if (timeframe === "M15") {
+    if (m15ZoneContextCache.size > 80) m15ZoneContextCache.clear();
+    m15ZoneContextCache.set(asset, {
       timestamp: Date.now(),
       trend: closedAnalysis.trend.direction,
       zones: closedAnalysis.institutionalZones,
@@ -587,14 +609,24 @@ async function scanSingleAsset(
 
   const effectiveCandidateDir: "CALL" | "PUT" | "AGUARDAR" = candidateDir;
 
+  // Hierarquia Top-Down real de Zonas: M15 (cache 15 min) + M5 (cache 4 min) -> alimentam M1/M5 sem oscilar a cada minuto
+  let m15Context: { trend: "ALTA" | "BAIXA" | "LATERAL"; zones: InstitutionalZoneConfluence } | null = null;
+  if (macroTf === "M15") {
+    const cachedM15Zones = m15ZoneContextCache.get(asset);
+    if (cachedM15Zones && Date.now() - cachedM15Zones.timestamp < M15_ZONE_CACHE_TTL_MS) {
+      m15Context = { trend: cachedM15Zones.trend, zones: cachedM15Zones.zones };
+      realMacroTrend = cachedM15Zones.trend;
+    }
+  }
+
   if (effectiveCandidateDir === "CALL" || effectiveCandidateDir === "PUT") {
     const htfKey = `${asset}|${macroTf}`;
     const cachedHtf = htfTrendCache.get(htfKey);
-    if (cachedHtf && Date.now() - cachedHtf.timestamp < 240_000) {
+    if (cachedHtf && Date.now() - cachedHtf.timestamp < 240_000 && (macroTf !== "M15" || m15Context)) {
       realMacroTrend = cachedHtf.trend;
     } else {
       try {
-        const htfFetched = await fetchRealCandlesForAsset(asset, macroTf, 90);
+        const htfFetched = await fetchRealCandlesForAsset(asset, macroTf, macroTf === "M15" ? 180 : 90);
         if (htfFetched && htfFetched.candles.length >= 25) {
           const htfSorted = sortCandles(htfFetched.candles);
           const htfClosed = htfSorted.length >= 26 ? htfSorted.slice(0, -1) : htfSorted;
@@ -602,6 +634,16 @@ async function scanSingleAsset(
           realMacroTrend = htfTrendObj.direction;
           if (htfTrendCache.size > 120) htfTrendCache.clear();
           htfTrendCache.set(htfKey, { timestamp: Date.now(), trend: realMacroTrend });
+          if (macroTf === "M15") {
+            const m15Zones = analyzeInstitutionalZones(htfClosed, 0);
+            m15Context = { trend: realMacroTrend, zones: m15Zones };
+            if (m15ZoneContextCache.size > 80) m15ZoneContextCache.clear();
+            m15ZoneContextCache.set(asset, {
+              timestamp: Date.now(),
+              trend: realMacroTrend,
+              zones: m15Zones,
+            });
+          }
         }
       } catch {
         // Mantém fallback do multiTimeframe interno
@@ -622,7 +664,13 @@ async function scanSingleAsset(
       ? closedAnalysis.institutionalZones
       : liveAnalysis.institutionalZones;
 
-  // Em M1 Top-Down, combina zonas institucionais de M1 com as zonas reais mais fortes de M5
+  // Top-Down combinado: combina zonas de M15 (principal), M5 (secundária) e local
+  const m15ClusterForDir =
+    m15Context && effectiveCandidateDir === "CALL"
+      ? m15Context.zones.callClusterStrength
+      : m15Context && effectiveCandidateDir === "PUT"
+      ? m15Context.zones.putClusterStrength
+      : 0;
   const m5ClusterForDir =
     m5Context && effectiveCandidateDir === "CALL"
       ? m5Context.zones.callClusterStrength
@@ -635,8 +683,14 @@ async function scanSingleAsset(
       : effectiveCandidateDir === "PUT"
       ? localZones.putClusterStrength
       : 0;
-  const activeClusterStrength = Math.max(localClusterForDir, m5ClusterForDir);
+  const activeClusterStrength = Math.max(localClusterForDir, m5ClusterForDir, m15ClusterForDir);
 
+  const m15WallForDir =
+    m15Context && effectiveCandidateDir === "CALL"
+      ? m15Context.zones.callWallObstacle
+      : m15Context && effectiveCandidateDir === "PUT"
+      ? m15Context.zones.putWallObstacle
+      : null;
   const m5WallForDir =
     m5Context && effectiveCandidateDir === "CALL"
       ? m5Context.zones.callWallObstacle
@@ -649,12 +703,19 @@ async function scanSingleAsset(
       : effectiveCandidateDir === "PUT"
       ? localZones.putWallObstacle
       : null;
-  const activeWallObstacle = m5WallForDir || localWallForDir;
+  const activeWallObstacle = m15WallForDir || m5WallForDir || localWallForDir;
 
-  const combinedZoneSummary =
-    m5Context && m5Context.zones.summary !== "Sem cluster institucional próximo"
-      ? `M5: ${m5Context.zones.summary}`
-      : localZones.summary;
+  const summaryChunks: string[] = [];
+  if (m15Context && m15Context.zones.summary !== "Sem cluster institucional próximo") {
+    summaryChunks.push(`M15: ${m15Context.zones.summary}`);
+  }
+  if (m5Context && m5Context.zones.summary !== "Sem cluster institucional próximo") {
+    summaryChunks.push(`M5: ${m5Context.zones.summary}`);
+  }
+  if (localZones.summary !== "Sem cluster institucional próximo" || summaryChunks.length === 0) {
+    summaryChunks.push(localZones.summary);
+  }
+  const combinedZoneSummary = summaryChunks.join(" | ");
 
   // Elimina pré-alertas fantasmas: só arma pré-alerta quando o motor REAL já formou sinal CALL/PUT na vela atual
   const isTopDownPreAlert = false;
@@ -774,6 +835,30 @@ async function scanSingleAsset(
     }
   }
 
+  const dirExhaustionWarning =
+    effectiveCandidateDir === "CALL"
+      ? (localZones.callZoneExhausted
+          ? localZones.zoneExhaustionWarning
+          : m5Context?.zones.callZoneExhausted
+          ? m5Context.zones.zoneExhaustionWarning
+          : m15Context?.zones.callZoneExhausted
+          ? m15Context.zones.zoneExhaustionWarning
+          : null)
+      : effectiveCandidateDir === "PUT"
+      ? (localZones.putZoneExhausted
+          ? localZones.zoneExhaustionWarning
+          : m5Context?.zones.putZoneExhausted
+          ? m5Context.zones.zoneExhaustionWarning
+          : m15Context?.zones.putZoneExhausted
+          ? m15Context.zones.zoneExhaustionWarning
+          : null)
+      : localZones.zoneExhaustionWarning ?? null;
+  const maxZoneTouches = Math.max(
+    localZones.nearestZoneTouches ?? 0,
+    m5Context?.zones.nearestZoneTouches ?? 0,
+    m15Context?.zones.nearestZoneTouches ?? 0
+  );
+
   return {
     candles: ordered,
     item: {
@@ -828,6 +913,12 @@ async function scanSingleAsset(
       adxValue: Number(closedAnalysis.marketRegime.adx.toFixed(1)),
       chopValue: Number(closedAnalysis.marketRegime.choppinessIndex.toFixed(1)),
       fourPillarsSummary: closedAnalysis.signal.fourPillars?.summary,
+      sessionName: economicRisk.sessionName,
+      liquidityTier: economicRisk.liquidityTier,
+      liquidityLabel: economicRisk.liquidityLabel,
+      headroomSummary: closedAnalysis.signal.fourPillars?.headroomSummary,
+      zoneExhaustionWarning: dirExhaustionWarning ?? null,
+      nearestZoneTouches: maxZoneTouches,
       recommendedExpirationCandles: fastExp.candles,
       recommendedExpirationLabel: fastExp.label,
       topDownZoneValidated,
@@ -848,6 +939,79 @@ async function scanSingleAsset(
         : {}),
     },
   };
+}
+
+export function applyCrossAssetCorrelation(
+  items: ScreenerAssetItem[],
+  leaderTrends: {
+    btcTrend?: "ALTA" | "BAIXA" | "LATERAL" | null;
+    dxyTrend?: "ALTA" | "BAIXA" | "LATERAL" | null;
+  }
+): void {
+  const btcTrend = leaderTrends.btcTrend ?? items.find((i) => i.asset === "BTC/USDT")?.trend ?? null;
+  const dxyTrend = leaderTrends.dxyTrend ?? items.find((i) => i.asset === "DXY")?.trend ?? null;
+
+  for (const item of items) {
+    const dir = item.signal !== "AGUARDAR" ? item.signal : item.liveFormingSignal;
+    const upper = item.asset.toUpperCase();
+
+    if (isCryptoAsset(upper)) {
+      if (upper === "BTC/USDT" || upper.startsWith("BTC/")) {
+        item.correlationLeader = "BTC/USDT (Líder)";
+        item.correlationAligned = true;
+        item.correlationNote = `Ativo líder Cripto (${item.trend})`;
+        continue;
+      }
+      if (!btcTrend) continue;
+      item.correlationLeader = "BTC/USDT";
+      if (dir === "AGUARDAR" || btcTrend === "LATERAL") {
+        item.correlationAligned = true;
+        item.correlationNote = `BTC/USDT em ${btcTrend} (neutro/favorável)`;
+      } else {
+        const aligned =
+          (dir === "CALL" && btcTrend === "ALTA") || (dir === "PUT" && btcTrend === "BAIXA");
+        item.correlationAligned = aligned;
+        item.correlationNote = aligned
+          ? `Alinhado com BTC/USDT (${btcTrend})`
+          : `ALERTA: ${dir} em ${item.asset} contra BTC/USDT em ${btcTrend}`;
+      }
+      continue;
+    }
+
+    if (upper === "DXY") {
+      item.correlationLeader = "DXY (Líder USD)";
+      item.correlationAligned = true;
+      item.correlationNote = `Índice Dólar em ${item.trend}`;
+      continue;
+    }
+
+    if (!dxyTrend) continue;
+    const isInverseUsd = /\/USD$/.test(upper) || upper === "XAU/USD";
+    const isDirectUsd = /^USD\//.test(upper);
+    if (!isInverseUsd && !isDirectUsd) continue;
+
+    item.correlationLeader = "DXY";
+    if (dir === "AGUARDAR" || dxyTrend === "LATERAL") {
+      item.correlationAligned = true;
+      item.correlationNote = `DXY em ${dxyTrend}`;
+    } else if (isInverseUsd) {
+      // EUR/USD, GBP/USD, AUD/USD, XAU/USD movem inversamente ao DXY
+      const aligned =
+        (dir === "CALL" && dxyTrend === "BAIXA") || (dir === "PUT" && dxyTrend === "ALTA");
+      item.correlationAligned = aligned;
+      item.correlationNote = aligned
+        ? `DXY (${dxyTrend}) confirmando ${dir} inverso em ${item.asset}`
+        : `ALERTA: ${dir} em ${item.asset} contra DXY (${dxyTrend})`;
+    } else {
+      // USD/JPY, USD/CAD, USD/CHF movem na mesma direção do DXY
+      const aligned =
+        (dir === "CALL" && dxyTrend === "ALTA") || (dir === "PUT" && dxyTrend === "BAIXA");
+      item.correlationAligned = aligned;
+      item.correlationNote = aligned
+        ? `DXY (${dxyTrend}) alinhado com ${dir} em ${item.asset}`
+        : `ALERTA: ${dir} em ${item.asset} contra DXY (${dxyTrend})`;
+    }
+  }
 }
 
 function rankScreenerItem(item: ScreenerAssetItem): number {
@@ -938,6 +1102,56 @@ export async function runLiveMarketScreener(params: {
         }
       }
     }
+
+    let btcLeaderTrend = results.find((r) => r.asset === "BTC/USDT")?.trend ?? null;
+    let dxyLeaderTrend = results.find((r) => r.asset === "DXY")?.trend ?? null;
+
+    const needsBtcFetch =
+      !btcLeaderTrend &&
+      results.some(
+        (r) =>
+          isCryptoAsset(r.asset) &&
+          r.asset !== "BTC/USDT" &&
+          (r.signal !== "AGUARDAR" || r.liveFormingSignal !== "AGUARDAR")
+      );
+    const needsDxyFetch =
+      !dxyLeaderTrend &&
+      !forexClosed &&
+      results.some(
+        (r) =>
+          !isCryptoAsset(r.asset) &&
+          r.asset !== "DXY" &&
+          (/\/USD$|^USD\//.test(r.asset.toUpperCase()) || r.asset.toUpperCase() === "XAU/USD") &&
+          (r.signal !== "AGUARDAR" || r.liveFormingSignal !== "AGUARDAR")
+      );
+
+    if (needsBtcFetch) {
+      try {
+        const btcCandles = await fetchRealCandlesForAsset("BTC/USDT", timeframe, 80);
+        if (btcCandles && btcCandles.candles.length >= 25) {
+          const orderedBtc = sortCandles(btcCandles.candles);
+          btcLeaderTrend = analyzeTrend(orderedBtc.slice(0, -1)).direction;
+        }
+      } catch {
+        btcLeaderTrend = null;
+      }
+    }
+    if (needsDxyFetch) {
+      try {
+        const dxyCandles = await fetchRealCandlesForAsset("DXY", timeframe, 80);
+        if (dxyCandles && dxyCandles.candles.length >= 25) {
+          const orderedDxy = sortCandles(dxyCandles.candles);
+          dxyLeaderTrend = analyzeTrend(orderedDxy.slice(0, -1)).direction;
+        }
+      } catch {
+        dxyLeaderTrend = null;
+      }
+    }
+
+    applyCrossAssetCorrelation(results, {
+      btcTrend: btcLeaderTrend,
+      dxyTrend: dxyLeaderTrend,
+    });
 
     results.sort((a, b) => rankScreenerItem(b) - rankScreenerItem(a));
 
