@@ -4,7 +4,11 @@ import {
   runLiveMarketScreener,
   type ScreenerAssetItem,
 } from "@/lib/analysis/screenerService";
-import { EBINEX_PRIORITY_ASSETS } from "@/lib/market/assets";
+import {
+  DEFAULT_CRON_MIN_PAYOUT_PERCENT,
+  EBINEX_PRIORITY_ASSETS,
+  filterAssetsByMinPayout,
+} from "@/lib/market/assets";
 import {
   buildAssetMemorySummary,
   evaluateSetupBayesianTrust,
@@ -548,6 +552,13 @@ async function handleCronExecution(req: NextRequest) {
     Number(bodyOverrides.recommendedStakeBRL ?? process.env.CRON_RECOMMENDED_STAKE_BRL) || 5
   );
   const payoutPercent = Math.max(50, Math.min(99, Number(process.env.CRON_PAYOUT_PERCENT) || 87));
+  const rawMinPayout =
+    url.searchParams.get("minPayout") ?? process.env.CRON_MIN_PAYOUT_PERCENT;
+  const minPayoutPercent =
+    rawMinPayout !== null && rawMinPayout !== undefined && String(rawMinPayout).trim() !== ""
+      ? Math.max(0, Math.min(99, Number(rawMinPayout) || 0))
+      : DEFAULT_CRON_MIN_PAYOUT_PERCENT;
+  const scanAssets = filterAssetsByMinPayout(PRIORITY_EBINEX_ASSETS, minPayoutPercent);
 
   // 1. Carrega histórico persistido para deduplicação + cooldown + aprendizado Bayesiano + lista exata de pendentes
   const historyRecords = await listAnalysisHistory({ limit: 500 });
@@ -612,8 +623,8 @@ async function handleCronExecution(req: NextRequest) {
       tf,
       scan: await runLiveMarketScreener({
         timeframe: tf,
-        assets: PRIORITY_EBINEX_ASSETS,
-        limit: PRIORITY_EBINEX_ASSETS.length,
+        assets: scanAssets,
+        limit: scanAssets.length,
         bypassCache: true,
         includeCandles: true,
         cronMode: true,

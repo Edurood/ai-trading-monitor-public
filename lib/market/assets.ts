@@ -556,7 +556,9 @@ export const QUICK_OPEN_MARKET_ASSETS: string[] = [
   "XAU/USD",
 ];
 
-/** Todos os 27 pares de mercado aberto da Ebinex (8 Criptos 90% + DXY 87% + Ouro 83% + 17 Forex 83%) */
+export const DEFAULT_CRON_MIN_PAYOUT_PERCENT = 84;
+
+/** Todos os 27 pares de mercado aberto da Ebinex (8 Criptos 85–90% + DXY 87% + Forex/Ouro 83–87%) */
 export const EBINEX_PRIORITY_ASSETS: string[] = [
   "BTC/USDT",
   "ETH/USDT",
@@ -591,6 +593,27 @@ export const SUPPORTED_ASSETS = ASSET_CATALOG.map((a) => a.symbol);
 
 export const ASSET_LOOKUP = new Map<string, AssetInfo>(
   ASSET_CATALOG.map((a) => [a.symbol, a])
+);
+
+export function filterAssetsByMinPayout(
+  assets: string[],
+  minPayoutPercent: number
+): string[] {
+  if (!Number.isFinite(minPayoutPercent) || minPayoutPercent <= 0) {
+    return assets;
+  }
+  return assets.filter((symbol) => {
+    const upper = symbol.trim().toUpperCase();
+    const resolved = ASSET_ALIASES[upper] || upper;
+    const found = ASSET_LOOKUP.get(resolved);
+    return (found?.payout ?? 85) >= minPayoutPercent;
+  });
+}
+
+/** Subconjunto de alta rentabilidade (payout >= 84%: 16 pares, cortando os 11 pares fixos de 83%). */
+export const EBINEX_HIGH_PAYOUT_ASSETS: string[] = filterAssetsByMinPayout(
+  EBINEX_PRIORITY_ASSETS,
+  DEFAULT_CRON_MIN_PAYOUT_PERCENT
 );
 
 export function resolveAssetSymbol(symbol: string): string {
