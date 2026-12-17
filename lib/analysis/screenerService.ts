@@ -32,8 +32,10 @@ import {
   DEFAULT_PATTERN_GROUPS_CONFIG,
   evaluateSimultaneousPatternGroups,
   normalizePatternGroupsConfig,
+  type CustomPatternGroup,
   type PatternGroupId,
 } from "@/lib/analysis/patternGroups";
+import { aggregateCandlesForTimeframe } from "@/lib/market/timeframes";
 import { fetchYahooFinanceCandles } from "@/lib/market/yahooFinance";
 
 export { EBINEX_PRIORITY_ASSETS };
@@ -115,6 +117,7 @@ export interface ScreenerScanPayload {
 
 const binanceIntervals: Record<string, string> = {
   M1: "1m",
+  M2: "1m",
   M5: "5m",
   M15: "15m",
   M30: "30m",
@@ -124,6 +127,7 @@ const binanceIntervals: Record<string, string> = {
 
 const krakenIntervals: Record<string, number> = {
   M1: 1,
+  M2: 1,
   M5: 5,
   M15: 15,
   M30: 30,
@@ -162,8 +166,8 @@ export function isForexMarketClosedUtc(now = new Date()): boolean {
 }
 
 function getHigherMacroTimeframe(tf: string): string {
-  // Top-Down Sniper: tanto M1 quanto M5 usam M15 real como bússola macro; M15 usa H1 real
-  if (tf === "M1" || tf === "M5") return "M15";
+  // Top-Down Sniper: M1, M2 e M5 usam M15 real como bússola macro; M15 usa H1 real
+  if (tf === "M1" || tf === "M2" || tf === "M5") return "M15";
   if (tf === "M15" || tf === "M30") return "H1";
   return "H4";
 }
@@ -185,6 +189,12 @@ function computeFastEbinexExpiration(timeframe: string): {
     return {
       candles: 2,
       label: "2–3 min (2 a 3 velas M1)",
+    };
+  }
+  if (timeframe === "M2") {
+    return {
+      candles: 1,
+      label: "2 min (1 vela M2)",
     };
   }
   if (timeframe === "M5") {
@@ -223,7 +233,8 @@ async function fetchBinanceCandles(
 ): Promise<Candle[] | null> {
   const interval = binanceIntervals[timeframe] || "1m";
   const symbol = asset.replace("/", "").toUpperCase();
-  const cappedLimit = Math.min(Math.max(limit, 30), 1000);
+  const rawNeeded = timeframe === "M2" ? limit * 2 : limit;
+  const cappedLimit = Math.min(Math.max(rawNeeded, 30), 1000);
   const urls = [
     `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${cappedLimit}`,
     `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${cappedLimit}`,
@@ -244,7 +255,7 @@ async function fetchBinanceCandles(
       })
     );
 
-    return raw.map((row) => ({
+    const mapped: Candle[] = raw.map((row) => ({
       datetime: formatUtcDatetime(Number(row[0])),
       open: Number(row[1]).toFixed(decimals),
       high: Number(row[2]).toFixed(decimals),
@@ -252,6 +263,11 @@ async function fetchBinanceCandles(
       close: Number(row[4]).toFixed(decimals),
       volume: Number(row[5]) || 0,
     }));
+
+    if (timeframe === "M2") {
+      return aggregateCandlesForTimeframe(mapped, "M2", decimals).slice(-limit) as Candle[];
+    }
+    return mapped;
   } catch {
     return null;
   }
@@ -388,7 +404,11 @@ async function fetchRealCandlesForAsset(
 async function scanSingleAsset(
   asset: string,
   timeframe: string,
-  options: { cronMode?: boolean; patternGroups?: PatternGroupId[] } = {}
+  options: {
+    cronMode?: boolean;
+    patternGroups?: PatternGroupId[];
+    customGroups?: CustomPatternGroup[];
+  } = {}
 ): Promise<{ item: ScreenerAssetItem; candles: Candle[] } | null> {
   const isCronMode = Boolean(options.cronMode);
   const candleLimit = isCronMode ? 220 : 280;
@@ -416,15 +436,18 @@ async function scanSingleAsset(
     });
   }
 
-  const activePatternGroups = normalizePatternGroupsConfig(
-    options.patternGroups
-      ? { enabledGroups: options.patternGroups }
-      : DEFAULT_PATTERN_GROUPS_CONFIG
-  ).enabledGroups;
+  const normalizedGroupsCfg = normalizePatternGroupsConfig({
+    enabledGroups: (options.patternGroups ??
+      DEFAULT_PATTERN_GROUPS_CONFIG.enabledGroups) as any,
+    customGroups: options.customGroups ?? [],
+  });
+  const activePatternGroups = normalizedGroupsCfg.enabledGroups;
+  const activeCustomGroups = normalizedGroupsCfg.customGroups ?? [];
   const closedGroupEval = evaluateSimultaneousPatternGroups(
     closedAnalysis,
     activePatternGroups,
-    asset
+    asset,
+    activeCustomGroups
   );
   const closedBestMatch = closedGroupEval.bestMatch;
   const closedPrimarySignal: "CALL" | "PUT" | "AGUARDAR" = closedBestMatch
@@ -461,7 +484,12 @@ async function scanSingleAsset(
       })
     : closedAnalysis;
   const liveGroupEval = shouldEvaluateLiveForming
-    ? evaluateSimultaneousPatternGroups(liveAnalysis, activePatternGroups, asset)
+    ? evaluateSimultaneousPatternGroups(
+        liveAnalysis,
+        activePatternGroups,
+        asset,
+        activeCustomGroups
+      )
     : closedGroupEval;
   const liveBestMatch = liveGroupEval.bestMatch;
   const livePrimarySignal: "CALL" | "PUT" | "AGUARDAR" = liveBestMatch
@@ -844,6 +872,7 @@ export async function runLiveMarketScreener(params: {
   cronMode?: boolean;
   /** Grupos de padrões simultâneos ativados (ex.: CONFLUENCE_SNIPER, FIBO_POC, RSI_BOLLINGER, SMC_STRUCTURE) */
   patternGroups?: PatternGroupId[];
+  customGroups?: CustomPatternGroup[];
 }): Promise<ScreenerScanPayload & { fromCache: boolean }> {
   const timeframe = (params.timeframe || "M1").toUpperCase();
   const limit = Math.min(30, Math.max(4, params.limit || 25));
@@ -851,11 +880,13 @@ export async function runLiveMarketScreener(params: {
     params.assets && params.assets.length > 0
       ? params.assets.slice(0, 30)
       : OPEN_MARKET_ASSETS.slice(0, limit);
-  const resolvedGroups = normalizePatternGroupsConfig(
-    params.patternGroups
-      ? { enabledGroups: params.patternGroups }
-      : DEFAULT_PATTERN_GROUPS_CONFIG
-  ).enabledGroups;
+  const resolvedGroupsCfg = normalizePatternGroupsConfig({
+    enabledGroups: (params.patternGroups ??
+      DEFAULT_PATTERN_GROUPS_CONFIG.enabledGroups) as any,
+    customGroups: params.customGroups ?? [],
+  });
+  const resolvedGroups = resolvedGroupsCfg.enabledGroups;
+  const resolvedCustomGroups = resolvedGroupsCfg.customGroups ?? [];
 
   // No fim de semana (Forex/Ouro/DXY fechados), escaneia apenas criptos 24/7 (tanto no Cron quanto no Scanner)
   const forexClosed = isForexMarketClosedUtc();
@@ -866,7 +897,11 @@ export async function runLiveMarketScreener(params: {
   const weekendCryptoOnly = forexClosed && weekendCryptoList.length > 0;
   const requestedAssets = weekendCryptoOnly ? weekendCryptoList : rawRequestedAssets;
 
-  const cacheKey = `${timeframe}:${params.cronMode ? "cron:" : ""}${resolvedGroups.join("+")}:${requestedAssets.join(",")}`;
+  const customCacheSig = resolvedCustomGroups
+    .filter((g) => g.enabled)
+    .map((g) => `${g.id}:${g.indicators.join(".")}`)
+    .join(",");
+  const cacheKey = `${timeframe}:${params.cronMode ? "cron:" : ""}${resolvedGroups.join("+")}|${customCacheSig}:${requestedAssets.join(",")}`;
   const ttlMs = getScreenerTtlMs(timeframe);
 
   if (!params.bypassCache && !params.includeCandles) {
@@ -888,6 +923,7 @@ export async function runLiveMarketScreener(params: {
           scanSingleAsset(a, timeframe, {
             cronMode: params.cronMode,
             patternGroups: resolvedGroups,
+            customGroups: resolvedCustomGroups,
           })
         )
       );

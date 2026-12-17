@@ -14,6 +14,10 @@ import {
   normalizePatternGroupsConfig,
   type PatternGroupsConfig,
 } from "@/lib/analysis/patternGroups";
+import {
+  normalizeTimeframeFilterConfig,
+  type TimeframeFilterConfig,
+} from "@/lib/analysis/timeframeFilter";
 
 /**
  * Sentinela reservada na tabela `analysis_records` (que já existe no Supabase em produção).
@@ -54,6 +58,7 @@ export interface CloudBankrollPayload {
 let memoryCloudState: CloudBankrollPayload | null = null;
 let memoryPayoutFilter: PayoutFilterConfig | null = null;
 let memoryPatternGroups: PatternGroupsConfig | null = null;
+let memoryTimeframeFilter: TimeframeFilterConfig | null = null;
 let cachedSupabase: { key: string; client: SupabaseClient } | null = null;
 
 function getSupabaseAdminClient(): SupabaseClient | null {
@@ -253,6 +258,7 @@ export function clearCloudBankrollMemory(): void {
   memoryCloudState = null;
   memoryPayoutFilter = null;
   memoryPatternGroups = null;
+  memoryTimeframeFilter = null;
 }
 
 async function loadCloudSentinelFactor<T>(
@@ -418,4 +424,33 @@ export async function saveCloudPatternGroups(
   });
   memoryPatternGroups = normalized;
   return saveCloudSentinelFactor("__patternGroups", normalized);
+}
+
+export async function loadCloudTimeframeFilter(): Promise<{
+  config: TimeframeFilterConfig | null;
+  isSupabaseActive: boolean;
+}> {
+  return loadCloudSentinelFactor(
+    "__timeframeFilter",
+    (raw) => normalizeTimeframeFilterConfig(raw as Partial<TimeframeFilterConfig>),
+    memoryTimeframeFilter,
+    (val) => {
+      memoryTimeframeFilter = val;
+    }
+  );
+}
+
+export async function saveCloudTimeframeFilter(
+  input: Partial<TimeframeFilterConfig>
+): Promise<{
+  config: TimeframeFilterConfig;
+  isPersistedToDatabase: boolean;
+  dbError?: string;
+}> {
+  const normalized = normalizeTimeframeFilterConfig({
+    ...input,
+    updatedAt: input.updatedAt || new Date().toISOString(),
+  });
+  memoryTimeframeFilter = normalized;
+  return saveCloudSentinelFactor("__timeframeFilter", normalized);
 }

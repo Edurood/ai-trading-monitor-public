@@ -22,10 +22,12 @@ import {
 import {
   loadCloudPatternGroups,
   loadCloudPayoutFilter,
+  loadCloudTimeframeFilter,
 } from "@/lib/persistence/bankrollCloudRepository";
 import {
   DEFAULT_PATTERN_GROUPS_CONFIG,
   normalizePatternGroupsConfig,
+  type BuiltinPatternGroupId,
   type PatternGroupId,
   type PatternGroupsConfig,
 } from "@/lib/analysis/patternGroups";
@@ -544,11 +546,17 @@ async function handleCronExecution(req: NextRequest) {
     .split(",")
     .map((t) => t.trim().toUpperCase())
     .filter(Boolean);
+  const { config: cloudTimeframes } =
+    bodyOverrides.timeframes?.length || timeframesParam
+      ? { config: null }
+      : await loadCloudTimeframeFilter();
   const targetTimeframes =
     bodyOverrides.timeframes && bodyOverrides.timeframes.length > 0
       ? bodyOverrides.timeframes.map((t) => t.trim().toUpperCase())
       : timeframesParam
       ? timeframesParam.split(",").map((t) => t.trim().toUpperCase()).filter(Boolean)
+      : cloudTimeframes?.enabledTimeframes?.length
+      ? cloudTimeframes.enabledTimeframes
       : envTimeframes;
 
   const minScore = Math.max(
@@ -645,17 +653,18 @@ async function handleCronExecution(req: NextRequest) {
   let activePatternGroups: PatternGroupsConfig = DEFAULT_PATTERN_GROUPS_CONFIG;
   if (Array.isArray(bodyOverrides.patternGroups) && bodyOverrides.patternGroups.length > 0) {
     activePatternGroups = normalizePatternGroupsConfig({
-      enabledGroups: bodyOverrides.patternGroups,
+      enabledGroups: bodyOverrides.patternGroups as BuiltinPatternGroupId[],
     });
   } else if (
     bodyOverrides.patternGroups &&
     !Array.isArray(bodyOverrides.patternGroups) &&
-    Array.isArray(bodyOverrides.patternGroups.enabledGroups)
+    (Array.isArray(bodyOverrides.patternGroups.enabledGroups) ||
+      Array.isArray(bodyOverrides.patternGroups.customGroups))
   ) {
     activePatternGroups = normalizePatternGroupsConfig(bodyOverrides.patternGroups);
   } else if (queryGroups && queryGroups.trim()) {
     activePatternGroups = normalizePatternGroupsConfig({
-      enabledGroups: queryGroups.split(",").map((g) => g.trim() as PatternGroupId),
+      enabledGroups: queryGroups.split(",").map((g) => g.trim() as BuiltinPatternGroupId),
     });
   } else {
     const { config: cloudGroups } = await loadCloudPatternGroups();
@@ -664,7 +673,7 @@ async function handleCronExecution(req: NextRequest) {
     } else if (process.env.CRON_PATTERN_GROUPS?.trim()) {
       activePatternGroups = normalizePatternGroupsConfig({
         enabledGroups: process.env.CRON_PATTERN_GROUPS.split(",").map(
-          (g) => g.trim() as PatternGroupId
+          (g) => g.trim() as BuiltinPatternGroupId
         ),
       });
     }
@@ -721,13 +730,14 @@ async function handleCronExecution(req: NextRequest) {
   const hasExplicitTfOverride = Boolean(
     timeframesParam ||
       bodyOverrides.timeframes?.length ||
+      cloudTimeframes?.enabledTimeframes?.length ||
       (process.env.CRON_TIMEFRAMES && targetTimeframes.length === 1)
   );
   const baseTimeframes = [...targetTimeframes];
   if (!hasExplicitTfOverride && !baseTimeframes.includes("M15")) {
     baseTimeframes.push("M15");
   }
-  const limitedTimeframes = baseTimeframes.slice(0, 3);
+  const limitedTimeframes = baseTimeframes.slice(0, 4);
   const scanResults = await Promise.all(
     limitedTimeframes.map(async (tf) => ({
       tf,
@@ -739,6 +749,7 @@ async function handleCronExecution(req: NextRequest) {
         includeCandles: true,
         cronMode: true,
         patternGroups: activePatternGroups.enabledGroups,
+        customGroups: activePatternGroups.customGroups,
       }),
     }))
   );

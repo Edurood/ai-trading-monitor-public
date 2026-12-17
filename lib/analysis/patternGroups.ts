@@ -3,14 +3,107 @@ import { isCryptoAsset } from "@/lib/analysis/cronQualityGate";
 
 export type PatternEvaluationInput = ReturnType<typeof analyzeMarketSnapshot>;
 
-export type PatternGroupId =
+export type BuiltinPatternGroupId =
   | "CONFLUENCE_SNIPER"
   | "FIBO_POC"
   | "RSI_BOLLINGER"
   | "SMC_STRUCTURE";
 
+export type PatternGroupId = BuiltinPatternGroupId | (string & {});
+
+export type SelectableIndicatorId =
+  | "BOLLINGER_REJECTION"
+  | "RSI_EXTREME"
+  | "SMC_SWEEP"
+  | "DONFOREX_ZONES"
+  | "FIBO_GOLDEN"
+  | "VOLUME_POC"
+  | "SUPERTREND"
+  | "TREND_ALIGNED"
+  | "CANDLE_REJECTION"
+  | "BOS_STRUCTURE";
+
+export interface SelectableIndicatorMeta {
+  id: SelectableIndicatorId;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const SELECTABLE_INDICATORS: SelectableIndicatorMeta[] = [
+  {
+    id: "BOLLINGER_REJECTION",
+    label: "Bandas de Bollinger (Rejeição)",
+    shortLabel: "Bollinger",
+    description: "Rejeição na banda inferior/superior (20, 2.0) com pavio de defesa",
+  },
+  {
+    id: "RSI_EXTREME",
+    label: "Wilder RSI(14) Extremo",
+    shortLabel: "RSI ≤32/≥68",
+    description: "RSI em sobrevenda (≤32), sobrecompra (≥68) ou divergência causal",
+  },
+  {
+    id: "SMC_SWEEP",
+    label: "Liquidity Sweep (Stop Hunt)",
+    shortLabel: "Sweep",
+    description: "Varredura de liquidez abaixo de fundo ou acima de topo com fechamento de volta",
+  },
+  {
+    id: "DONFOREX_ZONES",
+    label: "DonForex / Admiral Zonas",
+    shortLabel: "DonForex/SR",
+    description: "Regiões de suporte/resistência testadas (DonForex, LTA/LTB ou Admiral H1/H4/D1)",
+  },
+  {
+    id: "FIBO_GOLDEN",
+    label: "Fibonacci Golden Pocket",
+    shortLabel: "Fibo 50–61.8%",
+    description: "Preço tocando a zona áurea de retração (50% a 61.8%)",
+  },
+  {
+    id: "VOLUME_POC",
+    label: "Volume Profile (POC / VA)",
+    shortLabel: "POC / VPVR",
+    description: "Defesa compradora/vendedora no Point of Control (POC), VAH ou VAL",
+  },
+  {
+    id: "SUPERTREND",
+    label: "SuperTrend (10, 3.0)",
+    shortLabel: "SuperTrend",
+    description: "Direção do SuperTrend alinhada com a operação",
+  },
+  {
+    id: "TREND_ALIGNED",
+    label: "Tendência Principal",
+    shortLabel: "Tendência",
+    description: "Direção macro/local da tendência alinhada à entrada",
+  },
+  {
+    id: "CANDLE_REJECTION",
+    label: "Vela de Rejeição Forte",
+    shortLabel: "Pavio Forte",
+    description: "Candle gatilho com pavio de rejeição ≥ 42% ou corpo sólido sem exaustão",
+  },
+  {
+    id: "BOS_STRUCTURE",
+    label: "Break of Structure (BOS)",
+    shortLabel: "BOS",
+    description: "Rompimento de estrutura de mercado confirmado (HH/HL ou LH/LL)",
+  },
+];
+
+export interface CustomPatternGroup {
+  id: string;
+  name: string;
+  indicators: SelectableIndicatorId[];
+  /** Quantos dos indicadores selecionados precisam concordar (omitted/0 = todos) */
+  minMatch?: number;
+  enabled: boolean;
+}
+
 export interface PatternGroupDefinition {
-  id: PatternGroupId;
+  id: BuiltinPatternGroupId;
   label: string;
   shortLabel: string;
   badge: string;
@@ -20,7 +113,8 @@ export interface PatternGroupDefinition {
 }
 
 export interface PatternGroupsConfig {
-  enabledGroups: PatternGroupId[];
+  enabledGroups: BuiltinPatternGroupId[];
+  customGroups?: CustomPatternGroup[];
   updatedAt?: string;
 }
 
@@ -37,7 +131,8 @@ export interface PatternGroupMatch {
 }
 
 export interface SimultaneousPatternResult {
-  enabledGroups: PatternGroupId[];
+  enabledGroups: BuiltinPatternGroupId[];
+  enabledCustomGroupIds: string[];
   matches: PatternGroupMatch[];
   bestMatch: PatternGroupMatch | null;
   combinedLabel: string | null;
@@ -85,48 +180,107 @@ export const PATTERN_GROUP_DEFINITIONS: PatternGroupDefinition[] = [
   },
 ];
 
-export const ALL_PATTERN_GROUP_IDS: PatternGroupId[] = PATTERN_GROUP_DEFINITIONS.map(
+export const ALL_PATTERN_GROUP_IDS: BuiltinPatternGroupId[] = PATTERN_GROUP_DEFINITIONS.map(
   (g) => g.id
 );
 
 export const DEFAULT_PATTERN_GROUPS_CONFIG: PatternGroupsConfig = {
   enabledGroups: ["CONFLUENCE_SNIPER", "RSI_BOLLINGER", "SMC_STRUCTURE"],
+  customGroups: [],
 };
+
+const VALID_INDICATOR_SET = new Set<SelectableIndicatorId>(
+  SELECTABLE_INDICATORS.map((i) => i.id)
+);
+
+export function normalizeCustomPatternGroups(
+  input: unknown
+): CustomPatternGroup[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const out: CustomPatternGroup[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Partial<CustomPatternGroup>;
+    const rawName = String(item.name || "").trim();
+    if (!rawName) continue;
+    const indicators = Array.isArray(item.indicators)
+      ? Array.from(
+          new Set(
+            item.indicators
+              .map((ind) => String(ind).trim().toUpperCase() as SelectableIndicatorId)
+              .filter((ind) => VALID_INDICATOR_SET.has(ind))
+          )
+        )
+      : [];
+    if (indicators.length < 2) continue;
+    const id =
+      typeof item.id === "string" && item.id.trim().startsWith("CUSTOM_")
+        ? item.id.trim()
+        : `CUSTOM_${rawName.toUpperCase().replace(/[^A-Z0-9]+/g, "_").slice(0, 24)}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const minMatch =
+      typeof item.minMatch === "number" &&
+      Number.isFinite(item.minMatch) &&
+      item.minMatch >= 2 &&
+      item.minMatch <= indicators.length
+        ? Math.round(item.minMatch)
+        : indicators.length;
+    out.push({
+      id,
+      name: rawName.slice(0, 42),
+      indicators,
+      minMatch,
+      enabled: item.enabled !== false,
+    });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
 
 export function normalizePatternGroupsConfig(
   input: Partial<PatternGroupsConfig> | null | undefined
 ): PatternGroupsConfig {
-  if (!input || typeof input !== "object" || !Array.isArray(input.enabledGroups)) {
+  if (!input || typeof input !== "object") {
     return {
       enabledGroups: [...DEFAULT_PATTERN_GROUPS_CONFIG.enabledGroups],
+      customGroups: [],
     };
   }
 
-  const valid = new Set<PatternGroupId>(ALL_PATTERN_GROUP_IDS);
-  const cleaned = Array.from(
-    new Set(
-      input.enabledGroups
-        .map((id) => String(id).trim().toUpperCase() as PatternGroupId)
-        .filter((id) => valid.has(id))
-    )
-  );
+  const valid = new Set<BuiltinPatternGroupId>(ALL_PATTERN_GROUP_IDS);
+  const cleaned = Array.isArray(input.enabledGroups)
+    ? Array.from(
+        new Set(
+          input.enabledGroups
+            .map((id) => String(id).trim().toUpperCase() as BuiltinPatternGroupId)
+            .filter((id) => valid.has(id))
+        )
+      )
+    : [...DEFAULT_PATTERN_GROUPS_CONFIG.enabledGroups];
+
+  const customGroups = normalizeCustomPatternGroups(input.customGroups);
+  const hasAnyEnabledCustom = customGroups.some((g) => g.enabled);
 
   return {
     enabledGroups:
-      cleaned.length > 0
+      cleaned.length > 0 || hasAnyEnabledCustom
         ? cleaned
         : [...DEFAULT_PATTERN_GROUPS_CONFIG.enabledGroups],
+    customGroups,
     ...(typeof input.updatedAt === "string" ? { updatedAt: input.updatedAt } : {}),
   };
 }
 
 export function togglePatternGroupInConfig(
   current: PatternGroupsConfig,
-  groupId: PatternGroupId
+  groupId: BuiltinPatternGroupId
 ): PatternGroupsConfig {
   const normalized = normalizePatternGroupsConfig(current);
   const exists = normalized.enabledGroups.includes(groupId);
-  if (exists && normalized.enabledGroups.length <= 1) {
+  const activeCustomCount = (normalized.customGroups ?? []).filter((g) => g.enabled).length;
+  if (exists && normalized.enabledGroups.length + activeCustomCount <= 1) {
     return normalized;
   }
   const next = exists
@@ -135,6 +289,59 @@ export function togglePatternGroupInConfig(
 
   return normalizePatternGroupsConfig({
     enabledGroups: next,
+    customGroups: normalized.customGroups,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function toggleCustomPatternGroupInConfig(
+  current: PatternGroupsConfig,
+  customId: string
+): PatternGroupsConfig {
+  const normalized = normalizePatternGroupsConfig(current);
+  const customs = normalized.customGroups ?? [];
+  const target = customs.find((g) => g.id === customId);
+  if (!target) return normalized;
+  const activeCustomCount = customs.filter((g) => g.enabled).length;
+  if (target.enabled && normalized.enabledGroups.length + activeCustomCount <= 1) {
+    return normalized;
+  }
+  return normalizePatternGroupsConfig({
+    enabledGroups: normalized.enabledGroups,
+    customGroups: customs.map((g) =>
+      g.id === customId ? { ...g, enabled: !g.enabled } : g
+    ),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function addCustomPatternGroupToConfig(
+  current: PatternGroupsConfig,
+  draft: { name: string; indicators: SelectableIndicatorId[]; minMatch?: number }
+): PatternGroupsConfig {
+  const normalized = normalizePatternGroupsConfig(current);
+  const newItem: CustomPatternGroup = {
+    id: `CUSTOM_${Date.now()}`,
+    name: draft.name.trim(),
+    indicators: draft.indicators,
+    minMatch: draft.minMatch ?? draft.indicators.length,
+    enabled: true,
+  };
+  return normalizePatternGroupsConfig({
+    enabledGroups: normalized.enabledGroups,
+    customGroups: [...(normalized.customGroups ?? []), newItem],
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function removeCustomPatternGroupFromConfig(
+  current: PatternGroupsConfig,
+  customId: string
+): PatternGroupsConfig {
+  const normalized = normalizePatternGroupsConfig(current);
+  return normalizePatternGroupsConfig({
+    enabledGroups: normalized.enabledGroups,
+    customGroups: (normalized.customGroups ?? []).filter((g) => g.id !== customId),
     updatedAt: new Date().toISOString(),
   });
 }
@@ -477,15 +684,187 @@ function evaluateSmcStructureGroup(
   return null;
 }
 
+function checkIndicatorDirection(
+  base: PatternEvaluationInput,
+  ind: SelectableIndicatorId
+): { callReason: string | null; putReason: string | null } {
+  const bb = base.institutionalEdge.bollinger;
+  const mom = base.momentum;
+  const tc = mom.triggerCandle;
+  const zones = base.institutionalZones;
+  const sweep = base.institutionalEdge.liquiditySweep;
+
+  switch (ind) {
+    case "BOLLINGER_REJECTION":
+      return {
+        callReason:
+          bb.signal === "LOWER_BAND_REJECTION" && tc.lowerWickRatio >= 0.25
+            ? `Rejeição Banda Inferior BB (%B ${(bb.percentB * 100).toFixed(0)}%)`
+            : null,
+        putReason:
+          bb.signal === "UPPER_BAND_REJECTION" && tc.upperWickRatio >= 0.25
+            ? `Rejeição Banda Superior BB (%B ${(bb.percentB * 100).toFixed(0)}%)`
+            : null,
+      };
+    case "RSI_EXTREME": {
+      const bullDiv =
+        mom.divergence === "REGULAR_BULLISH" || mom.divergence === "HIDDEN_BULLISH";
+      const bearDiv =
+        mom.divergence === "REGULAR_BEARISH" || mom.divergence === "HIDDEN_BEARISH";
+      return {
+        callReason:
+          mom.rsi <= 32 || (mom.rsi <= 38 && bullDiv)
+            ? `RSI(14) sobrevendido (${mom.rsi.toFixed(1)})`
+            : null,
+        putReason:
+          mom.rsi >= 68 || (mom.rsi >= 62 && bearDiv)
+            ? `RSI(14) sobrecomprado (${mom.rsi.toFixed(1)})`
+            : null,
+      };
+    }
+    case "SMC_SWEEP":
+      return {
+        callReason:
+          sweep.type === "BULLISH_SWEEP"
+            ? sweep.description || "Liquidity Sweep de Fundo"
+            : null,
+        putReason:
+          sweep.type === "BEARISH_SWEEP"
+            ? sweep.description || "Liquidity Sweep de Topo"
+            : null,
+      };
+    case "DONFOREX_ZONES":
+      return {
+        callReason:
+          zones.callZoneHits.find((h) => h.includes("DonForex") || h.includes("Admiral")) ??
+          null,
+        putReason:
+          zones.putZoneHits.find((h) => h.includes("DonForex") || h.includes("Admiral")) ??
+          null,
+      };
+    case "FIBO_GOLDEN":
+      return {
+        callReason:
+          zones.callZoneHits.find((h) => h.includes("Fibonacci")) ?? null,
+        putReason:
+          zones.putZoneHits.find((h) => h.includes("Fibonacci")) ?? null,
+      };
+    case "VOLUME_POC":
+      return {
+        callReason:
+          zones.callZoneHits.find((h) => h.includes("Volume")) ?? null,
+        putReason:
+          zones.putZoneHits.find((h) => h.includes("Volume")) ?? null,
+      };
+    case "SUPERTREND":
+      return {
+        callReason: base.supertrend.currentDirection === "UP" ? "SuperTrend em ALTA" : null,
+        putReason: base.supertrend.currentDirection === "DOWN" ? "SuperTrend em BAIXA" : null,
+      };
+    case "TREND_ALIGNED":
+      return {
+        callReason: base.trend.direction === "ALTA" ? "Tendência Principal ALTA" : null,
+        putReason: base.trend.direction === "BAIXA" ? "Tendência Principal BAIXA" : null,
+      };
+    case "CANDLE_REJECTION":
+      return {
+        callReason:
+          zones.triggerCandleQuality === "STRONG_REJECTION_CALL" ||
+          (tc.lowerWickRatio >= 0.35 && !tc.hasHeavyUpperRejection)
+            ? "Pavio forte de defesa compradora"
+            : null,
+        putReason:
+          zones.triggerCandleQuality === "STRONG_REJECTION_PUT" ||
+          (tc.upperWickRatio >= 0.35 && !tc.hasHeavyLowerRejection)
+            ? "Pavio forte de rejeição vendedora"
+            : null,
+      };
+    case "BOS_STRUCTURE":
+      return {
+        callReason: base.marketStructure.bos === "ALTA" ? "BOS de Alta confirmado" : null,
+        putReason: base.marketStructure.bos === "BAIXA" ? "BOS de Baixa confirmado" : null,
+      };
+  }
+}
+
+function evaluateCustomPatternGroup(
+  base: PatternEvaluationInput,
+  group: CustomPatternGroup,
+  isCrypto: boolean
+): PatternGroupMatch | null {
+  if (!group.enabled || group.indicators.length < 2) return null;
+  const zones = base.institutionalZones;
+  const tc = base.momentum.triggerCandle;
+  const chop = base.marketRegime.choppinessIndex;
+  const maxChop = isCrypto ? 46 : 52;
+
+  if (chop >= maxChop || tc.isClimaxBar || zones.triggerCandleQuality === "OVEREXTENDED") {
+    return null;
+  }
+
+  const callReasons: string[] = [];
+  const putReasons: string[] = [];
+  for (const ind of group.indicators) {
+    const res = checkIndicatorDirection(base, ind);
+    if (res.callReason) callReasons.push(res.callReason);
+    if (res.putReason) putReasons.push(res.putReason);
+  }
+
+  const required = Math.max(
+    2,
+    Math.min(group.indicators.length, group.minMatch ?? group.indicators.length)
+  );
+  const callOk = callReasons.length >= required && !zones.callWallObstacle;
+  const putOk = putReasons.length >= required && !zones.putWallObstacle;
+
+  if (callOk && !putOk) {
+    const score = clampScore(75 + callReasons.length * 3, 75, 96);
+    const confidence = clampScore(66 + callReasons.length * 3, 66, 94);
+    return {
+      groupId: group.id,
+      label: group.name,
+      shortLabel: group.name,
+      badge: `🧩 ${group.name}`,
+      signal: "CALL",
+      score,
+      confidence,
+      patternLabel: `${group.name} (${callReasons.length}/${group.indicators.length})`,
+      reasons: callReasons.slice(0, 4),
+    };
+  }
+
+  if (putOk && !callOk) {
+    const score = clampScore(75 + putReasons.length * 3, 75, 96);
+    const confidence = clampScore(66 + putReasons.length * 3, 66, 94);
+    return {
+      groupId: group.id,
+      label: group.name,
+      shortLabel: group.name,
+      badge: `🧩 ${group.name}`,
+      signal: "PUT",
+      score,
+      confidence,
+      patternLabel: `${group.name} (${putReasons.length}/${group.indicators.length})`,
+      reasons: putReasons.slice(0, 4),
+    };
+  }
+
+  return null;
+}
+
 export function evaluateSimultaneousPatternGroups(
   base: PatternEvaluationInput,
   enabledGroupsInput?: PatternGroupId[] | null,
-  asset?: string
+  asset?: string,
+  customGroupsInput?: CustomPatternGroup[] | null
 ): SimultaneousPatternResult {
-  const enabledGroups = normalizePatternGroupsConfig(
-    enabledGroupsInput ? { enabledGroups: enabledGroupsInput } : undefined
-  ).enabledGroups;
-  const enabledSet = new Set<PatternGroupId>(enabledGroups);
+  const normalized = normalizePatternGroupsConfig({
+    enabledGroups: (enabledGroupsInput ?? DEFAULT_PATTERN_GROUPS_CONFIG.enabledGroups) as BuiltinPatternGroupId[],
+    customGroups: customGroupsInput ?? [],
+  });
+  const enabledGroups = normalized.enabledGroups;
+  const customGroups = (normalized.customGroups ?? []).filter((g) => g.enabled);
+  const enabledSet = new Set<BuiltinPatternGroupId>(enabledGroups);
   const crypto = isCryptoAsset(asset || "");
   const matches: PatternGroupMatch[] = [];
 
@@ -525,19 +904,28 @@ export function evaluateSimultaneousPatternGroups(
     if (m) matches.push(m);
   }
 
+  for (const cg of customGroups) {
+    const m = evaluateCustomPatternGroup(base, cg, crypto);
+    if (m) matches.push(m);
+  }
+
   if (matches.length === 0) {
     return {
       enabledGroups,
+      enabledCustomGroupIds: customGroups.map((g) => g.id),
       matches: [],
       bestMatch: null,
       combinedLabel: null,
     };
   }
 
-  // Se grupos discordarem entre CALL e PUT na mesma vela, privilegia o de maior prioridade+score se não houver conflito direto com Sniper
+  const priorityFor = (id: PatternGroupId) =>
+    PATTERN_GROUP_DEFINITIONS.find((g) => g.id === id)?.priority ?? 86;
+
+  // Se grupos discordarem entre CALL e PUT na mesma vela, privilegia o de maior prioridade+score
   const sorted = [...matches].sort((a, b) => {
-    const pa = getPatternGroupDefinition(a.groupId).priority;
-    const pb = getPatternGroupDefinition(b.groupId).priority;
+    const pa = priorityFor(a.groupId);
+    const pb = priorityFor(b.groupId);
     const scoreA = a.score * 0.65 + a.confidence * 0.35 + pa * 0.25;
     const scoreB = b.score * 0.65 + b.confidence * 0.35 + pb * 0.25;
     return scoreB - scoreA;
@@ -549,6 +937,7 @@ export function evaluateSimultaneousPatternGroups(
 
   return {
     enabledGroups,
+    enabledCustomGroupIds: customGroups.map((g) => g.id),
     matches: agreeingMatches,
     bestMatch,
     combinedLabel,

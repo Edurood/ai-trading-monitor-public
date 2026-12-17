@@ -15,17 +15,25 @@ vi.mock("@/lib/persistence/analysisRepository", () => ({
 
 import { analyzeMarketSnapshot, type Candle } from "@/components/AnalysisPipeline";
 import {
+  addCustomPatternGroupToConfig,
   DEFAULT_PATTERN_GROUPS_CONFIG,
   evaluateSimultaneousPatternGroups,
   normalizePatternGroupsConfig,
+  removeCustomPatternGroupFromConfig,
   togglePatternGroupInConfig,
   type PatternEvaluationInput,
 } from "@/lib/analysis/patternGroups";
+import {
+  normalizeTimeframeFilterConfig,
+  toggleTimeframeInConfig,
+} from "@/lib/analysis/timeframeFilter";
 import { evaluateCronSignalQuality } from "@/lib/analysis/cronQualityGate";
 import {
   clearCloudBankrollMemory,
   loadCloudPatternGroups,
+  loadCloudTimeframeFilter,
   saveCloudPatternGroups,
+  saveCloudTimeframeFilter,
 } from "@/lib/persistence/bankrollCloudRepository";
 import { GET } from "@/app/api/cron/signals/route";
 
@@ -261,6 +269,52 @@ describe("patternGroups — Grupos de Indicadores Simultâneos", () => {
     const loaded = await loadCloudPatternGroups();
     expect(loaded.config?.enabledGroups).toEqual(["RSI_BOLLINGER", "FIBO_POC"]);
     expect(loaded.isSupabaseActive).toBe(false);
+  });
+
+  it("cria, avalia e remove grupos personalizados combinando múltiplos indicadores escolhidos", () => {
+    const cfg = addCustomPatternGroupToConfig(DEFAULT_PATTERN_GROUPS_CONFIG, {
+      name: "BB+RSI+DonForex",
+      indicators: ["BOLLINGER_REJECTION", "RSI_EXTREME", "DONFOREX_ZONES"],
+    });
+    expect(cfg.customGroups).toHaveLength(1);
+    const created = cfg.customGroups![0];
+    expect(created.enabled).toBe(true);
+
+    const snap = makeBaseMock({
+      rsi: 28.5,
+      bbSignal: "LOWER_BAND_REJECTION",
+      callZoneHits: ["DonForex Suporte (W:3)"],
+      triggerQuality: "STRONG_REJECTION_CALL",
+      chop: 40,
+    });
+
+    const evalRes = evaluateSimultaneousPatternGroups(
+      snap,
+      [],
+      "EUR/USD",
+      cfg.customGroups
+    );
+    expect(evalRes.bestMatch?.groupId).toBe(created.id);
+    expect(evalRes.bestMatch?.signal).toBe("CALL");
+    expect(evalRes.combinedLabel).toContain("BB+RSI+DonForex");
+
+    const removed = removeCustomPatternGroupFromConfig(cfg, created.id);
+    expect(removed.customGroups).toHaveLength(0);
+  });
+
+  it("normaliza, alterna e persiste filtro de timeframes (M1, M2, M5, M15)", async () => {
+    const tfCfg = normalizeTimeframeFilterConfig({ enabledTimeframes: ["M5"] });
+    expect(tfCfg.enabledTimeframes).toEqual(["M5"]);
+
+    const cannotEmpty = toggleTimeframeInConfig(tfCfg, "M5");
+    expect(cannotEmpty.enabledTimeframes).toEqual(["M5"]);
+
+    const addedM2 = toggleTimeframeInConfig(tfCfg, "M2");
+    expect(addedM2.enabledTimeframes).toEqual(["M2", "M5"]);
+
+    await saveCloudTimeframeFilter({ enabledTimeframes: ["M2", "M5"] });
+    const loadedTf = await loadCloudTimeframeFilter();
+    expect(loadedTf.config?.enabledTimeframes).toEqual(["M2", "M5"]);
   });
 });
 
