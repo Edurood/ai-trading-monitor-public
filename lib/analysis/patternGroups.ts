@@ -598,6 +598,8 @@ function evaluateRsiBollingerGroup(
   const tc = mom.triggerCandle;
   const zones = base.institutionalZones;
   const chop = base.marketRegime.choppinessIndex;
+  const adx = base.marketRegime.adx;
+  const er = base.marketRegime.efficiencyRatio;
 
   if (
     bb.upper <= bb.lower ||
@@ -608,7 +610,12 @@ function evaluateRsiBollingerGroup(
     return null;
   }
 
-  // Calibrado em candles reais (68,2% WR em 1 vela): CHOP limpo + rejeição estrita na banda + RSI extremo
+  // Camada 2: RSI + Bollinger é reversão nas bordas — silencia em tendência forte (ADX >= 25 ou ADX >= 22 com fluxo direcional limpo)
+  if (base.marketRegime.contextMode === "TREND" || adx >= 25 || (adx >= 22 && er >= 0.45)) {
+    return null;
+  }
+
+  // Calibrado em candles reais: CHOP limpo + rejeição estrita na banda + RSI extremo
   if (isCrypto && chop >= 46) {
     return null;
   }
@@ -627,8 +634,13 @@ function evaluateRsiBollingerGroup(
   const rsiOversoldOk = mom.rsi <= 32 || (mom.rsi <= 38 && bullishDiv);
   const rsiOverboughtOk = mom.rsi >= 68 || (mom.rsi >= 62 && bearishDiv);
 
-  const callValid = bbLowerHit && rsiOversoldOk && !zones.callWallObstacle;
-  const putValid = bbUpperHit && rsiOverboughtOk && !zones.putWallObstacle;
+  const counterStrongBear =
+    adx >= 20 && base.marketRegime.emaAlignment === "BEARISH" && base.trend.direction === "BAIXA";
+  const counterStrongBull =
+    adx >= 20 && base.marketRegime.emaAlignment === "BULLISH" && base.trend.direction === "ALTA";
+
+  const callValid = bbLowerHit && rsiOversoldOk && !zones.callWallObstacle && !counterStrongBear;
+  const putValid = bbUpperHit && rsiOverboughtOk && !zones.putWallObstacle && !counterStrongBull;
 
   if (callValid && !putValid) {
     const extremityBonus = mom.rsi <= 26 ? 6 : mom.rsi <= 30 ? 4 : 2;

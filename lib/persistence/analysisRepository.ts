@@ -456,7 +456,20 @@ export async function auditAndSettleAnalyses({
   }
   const latestCandleMs = parsedCandles[parsedCandles.length - 1].ms;
 
-  const updatesToRun: Array<{ id: string; result: AnalysisResult }> = [];
+  const updatesToRun: Array<{
+    id: string;
+    asset: string;
+    timeframe: string;
+    signal: "CALL" | "PUT";
+    result: AnalysisResult;
+    entryPrice: number;
+    exitPrice: number;
+    analyzedAt: string;
+    expiration: number;
+    pattern: string;
+    patternGroupLabel?: string;
+    origin?: string;
+  }> = [];
 
   for (const record of pending) {
     const normRecordTime = normalizeCandleDatetime(record.analyzed_at);
@@ -518,7 +531,27 @@ export async function auditAndSettleAnalyses({
         res = exitPrice < entryPrice ? "WIN" : exitPrice > entryPrice ? "LOSS" : "DRAW";
       }
 
-      updatesToRun.push({ id: record.id, result: res });
+      const recFactors = (record.factors && typeof record.factors === "object"
+        ? record.factors
+        : {}) as Record<string, unknown>;
+      updatesToRun.push({
+        id: record.id,
+        asset: record.asset,
+        timeframe: record.timeframe,
+        signal: record.signal === "PUT" ? "PUT" : "CALL",
+        result: res,
+        entryPrice,
+        exitPrice,
+        analyzedAt: record.analyzed_at,
+        expiration: expCandles,
+        pattern: typeof recFactors.pattern === "string" ? recFactors.pattern : "Confluência Quantitativa",
+        patternGroupLabel:
+          typeof recFactors.patternGroupLabel === "string" ? recFactors.patternGroupLabel : undefined,
+        origin:
+          typeof recFactors.origin === "string"
+            ? recFactors.origin
+            : record.strategy_id,
+      });
     }
   }
 

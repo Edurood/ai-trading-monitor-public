@@ -102,6 +102,39 @@ export function isValidCloudBankrollPayload(
   );
 }
 
+export function hasCloudBankrollHistory(payload: CloudBankrollPayload | null | undefined): boolean {
+  if (!payload) return false;
+  if ((payload.tradesBRL?.length ?? 0) > 0 || (payload.tradesUSD?.length ?? 0) > 0) return true;
+  if ((payload.profiles?.length ?? 0) > 1) return true;
+  if (payload.customProfilesData && Object.keys(payload.customProfilesData).length > 0) return true;
+
+  const checkGeren = (g: GerenSpreadsheetState | undefined): boolean => {
+    if (!g) return false;
+    if (
+      g.dailyEntries &&
+      Object.values(g.dailyEntries).some(
+        (d) =>
+          d &&
+          ((typeof d.finalBankroll === "number" && Number.isFinite(d.finalBankroll)) ||
+            (typeof d.initialOverride === "number" && Number.isFinite(d.initialOverride)))
+      )
+    ) {
+      return true;
+    }
+    if (
+      Array.isArray(g.monthlyBalance) &&
+      g.monthlyBalance.some(
+        (m) => m && (m.gain > 0 || m.loss > 0 || (typeof m.notes === "string" && m.notes.trim().length > 0))
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  return checkGeren(payload.gerenBRL) || checkGeren(payload.gerenUSD);
+}
+
 /**
  * Carrega o snapshot sincronizado da banca na nuvem a partir da tabela `analysis_records`
  * (já existente no Supabase de produção — zero migração manual necessária).
@@ -185,26 +218,52 @@ export async function saveCloudBankrollState(
           existingRows[0]?.factors && typeof existingRows[0].factors === "object"
             ? (existingRows[0].factors as Record<string, unknown>)
             : {};
+        const prevCloud = isValidCloudBankrollPayload(existingFactors.__cloudBankroll)
+          ? existingFactors.__cloudBankroll
+          : null;
+
+        // Blindagem Anti-Apagamento: se a nuvem já tem histórico real (dias GEREN, trades ou múltiplas bancas)
+        // e o dispositivo atual enviou estado vazio, preserva o histórico da nuvem e guarda backup automático!
+        let stateToSave = normalized;
+        if (prevCloud && hasCloudBankrollHistory(prevCloud) && !hasCloudBankrollHistory(normalized)) {
+          stateToSave = {
+            ...prevCloud,
+            activeCurrency: normalized.activeCurrency,
+            stakeMode: normalized.stakeMode,
+            updatedAt: normalized.updatedAt,
+          };
+          memoryCloudState = stateToSave;
+        }
+
+        const prevBackups = Array.isArray(existingFactors.__cloudBankrollBackups)
+          ? (existingFactors.__cloudBankrollBackups as CloudBankrollPayload[])
+          : [];
+        const nextBackups =
+          prevCloud && hasCloudBankrollHistory(prevCloud)
+            ? [prevCloud, ...prevBackups.filter((b) => b?.updatedAt !== prevCloud.updatedAt)].slice(0, 5)
+            : prevBackups;
+
         const preservedPayoutFilter =
           existingFactors.__payoutFilter ?? memoryPayoutFilter ?? undefined;
         const { error: updateErr } = await client
           .from("analysis_records")
           .update({
-            analyzed_at: normalized.updatedAt,
+            analyzed_at: stateToSave.updatedAt,
             factors: {
               ...existingFactors,
-              __cloudBankroll: normalized,
+              __cloudBankroll: stateToSave,
+              ...(nextBackups.length > 0 ? { __cloudBankrollBackups: nextBackups } : {}),
               ...(preservedPayoutFilter ? { __payoutFilter: preservedPayoutFilter } : {}),
             },
           })
           .eq("id", existingRows[0].id);
 
         if (!updateErr) {
-          return { state: normalized, isPersistedToDatabase: true };
+          return { state: stateToSave, isPersistedToDatabase: true };
         }
         console.warn("[BankrollCloud] Erro Supabase update:", updateErr.message);
         return {
-          state: normalized,
+          state: stateToSave,
           isPersistedToDatabase: false,
           dbError: updateErr.message,
         };

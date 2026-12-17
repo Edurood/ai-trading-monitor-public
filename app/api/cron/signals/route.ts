@@ -8,6 +8,7 @@ import {
   DEFAULT_CRON_MIN_PAYOUT_PERCENT,
   EBINEX_PRIORITY_ASSETS,
   filterAssetsByMinPayout,
+  getAssetMeta,
 } from "@/lib/market/assets";
 import {
   AVAILABLE_PAYOUT_TIERS,
@@ -53,7 +54,7 @@ import { type M15QuarterMicroSignal } from "@/lib/analysis/m15QuarterMicroEngine
 import {
   evaluateCronSignalQuality,
   isMicroQuadrantAllowedInCron,
-  requiresLiveAiApprovalForCrypto,
+  requiresLiveAiApproval,
 } from "@/lib/analysis/cronQualityGate";
 import { formatPortoVelhoTime } from "@/lib/dateUtils";
 
@@ -63,6 +64,7 @@ const PRIORITY_EBINEX_ASSETS = EBINEX_PRIORITY_ASSETS;
 
 // Deduplicação em memória para chamadas rápidas consecutivas na mesma instância
 const dispatchedFingerprints = new Set<string>();
+const sentOutcomeIds = new Set<string>();
 const sentPreAlertFingerprints = new Set<string>();
 const lastAssetDispatchMs = new Map<string, number>();
 const sentDailySummaryDates = new Set<string>();
@@ -755,23 +757,103 @@ async function handleCronExecution(req: NextRequest) {
   );
 
   // 2a. Auditoria automática 24/7 APENAS para pares que realmente têm sinais pendentes (em paralelo)
+  let outcomeAlertsSent = 0;
   if (!effectiveDryRun && pendingScopes.size > 0) {
-    const auditJobs: Promise<number>[] = [];
+    type AuditUpdatedItem = {
+      id: string;
+      asset: string;
+      timeframe: string;
+      signal: "CALL" | "PUT";
+      result: "WIN" | "LOSS" | "DRAW";
+      entryPrice: number;
+      exitPrice: number;
+      analyzedAt: string;
+      expiration: number;
+      pattern: string;
+      patternGroupLabel?: string;
+      origin?: string;
+    };
+    const auditJobs: Promise<{ settledCount: number; updated: AuditUpdatedItem[] }>[] = [];
     for (const { tf, scan } of scanResults) {
       if (!scan.candlesByAsset) continue;
       for (const [asset, candles] of Object.entries(scan.candlesByAsset)) {
         if (candles.length >= 10 && pendingScopes.has(`${asset}|${tf}`)) {
           auditJobs.push(
             auditAndSettleAnalyses({ asset, timeframe: tf, candles })
-              .then((res) => res.settledCount ?? 0)
-              .catch(() => 0)
+              .then((res) => ({
+                settledCount: res.settledCount ?? 0,
+                updated: Array.isArray((res as { updated?: unknown }).updated)
+                  ? ((res as { updated: AuditUpdatedItem[] }).updated)
+                  : [],
+              }))
+              .catch(() => ({ settledCount: 0, updated: [] }))
           );
         }
       }
     }
     if (auditJobs.length > 0) {
-      const settled = await Promise.all(auditJobs);
-      totalAuditedPending = settled.reduce((acc, n) => acc + n, 0);
+      const settledResults = await Promise.all(auditJobs);
+      totalAuditedPending = settledResults.reduce((acc, r) => acc + r.settledCount, 0);
+
+      const allUpdated = settledResults.flatMap((r) => r.updated);
+      const recentOutcomeWindowMs = 3 * 3_600_000;
+      const nowMs = Date.now();
+      const eligibleOutcomes = allUpdated
+        .filter((u) => {
+          if (!u?.id || sentOutcomeIds.has(u.id)) return false;
+          if (u.origin && u.origin !== "cron_24x7") return false;
+          const tsMs = parseUtcIsoMs(u.analyzedAt);
+          return tsMs !== null && nowMs - tsMs <= recentOutcomeWindowMs;
+        })
+        .slice(0, 5);
+
+      if (telegramToken && telegramChatId && eligibleOutcomes.length > 0) {
+        const todayKeyRO = getZonedDateParts(new Date(), DEFAULT_SUMMARY_TIMEZONE).dateKey;
+        let todayWins = 0;
+        let todayLosses = 0;
+        let todayDraws = 0;
+        for (const s of outcomeSamples) {
+          const dt = parseUtcIsoMs(s.timestamp);
+          if (dt === null) continue;
+          const rowDateRO = getZonedDateParts(new Date(dt), DEFAULT_SUMMARY_TIMEZONE).dateKey;
+          if (rowDateRO !== todayKeyRO) continue;
+          if (s.result === "WIN") todayWins += 1;
+          else if (s.result === "LOSS") todayLosses += 1;
+          else if (s.result === "DRAW") todayDraws += 1;
+        }
+        for (const u of eligibleOutcomes) {
+          if (u.result === "WIN") todayWins += 1;
+          else if (u.result === "LOSS") todayLosses += 1;
+          else todayDraws += 1;
+        }
+        const todayDecided = todayWins + todayLosses;
+        const todayWr = todayDecided > 0 ? Math.round((todayWins / todayDecided) * 100) : 0;
+
+        for (const u of eligibleOutcomes) {
+          sentOutcomeIds.add(u.id);
+          if (sentOutcomeIds.size > 500) {
+            const oldest = sentOutcomeIds.values().next().value;
+            if (oldest) sentOutcomeIds.delete(oldest);
+          }
+          const dec = getAssetMeta(u.asset).decimals;
+          const emoji = u.result === "WIN" ? "🟢" : u.result === "LOSS" ? "🔴" : "⚪";
+          const resLabel =
+            u.result === "WIN" ? "WIN ✅" : u.result === "LOSS" ? "LOSS ❌" : "EMPATE ➖";
+          const entryTs = parseUtcIsoMs(u.analyzedAt);
+          const clockRO = entryTs
+            ? formatPortoVelhoTime(new Date(entryTs))
+            : u.analyzedAt.slice(11, 16);
+          const escHtml = (val: string) =>
+            val.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+          const msg =
+            `${emoji} <b>RESULTADO ${resLabel} — ${escHtml(u.asset)} · ${u.signal} (${u.timeframe})</b>\n` +
+            `• Preço: <b>${u.entryPrice.toFixed(dec)}</b> → <b>${u.exitPrice.toFixed(dec)}</b> (${u.expiration}v ${u.timeframe})\n` +
+            `• Setup: ${escHtml(u.patternGroupLabel || u.pattern)} | Sinal das ${clockRO} RO\n` +
+            `• Placar de Hoje: <b>${todayWins}W / ${todayLosses}L</b>${todayDraws > 0 ? ` (${todayDraws}D)` : ""} · <b>${todayWr}%</b>`;
+          const resTg = await sendTelegramMessage(telegramToken, telegramChatId, msg);
+          if (resTg.ok) outcomeAlertsSent += 1;
+        }
+      }
     }
   }
 
@@ -839,6 +921,7 @@ async function handleCronExecution(req: NextRequest) {
           correlationNote: item.correlationNote,
           liquidityTier: item.liquidityTier,
           zoneExhausted: Boolean(item.zoneExhaustionWarning),
+          pattern: item.pattern,
         });
         if (
           preScore >= preMinScore &&
@@ -849,8 +932,8 @@ async function handleCronExecution(req: NextRequest) {
           preSecondsToCutoff >= 8 &&
           !inCooldown &&
           !sentPreAlertFingerprints.has(preFingerprint) &&
-          preAlertsSent < 2 &&
-          aiCallsThisRun < MAX_AI_CALLS_PER_RUN
+          preAlertsSent < 1 &&
+          aiCallsThisRun < 1
         ) {
           aiCallsThisRun += 1;
           const preMemorySummary = buildAssetMemorySummary(outcomeSamples, item.asset, tf);
@@ -1218,6 +1301,7 @@ async function handleCronExecution(req: NextRequest) {
         correlationNote: item.correlationNote,
         liquidityTier: item.liquidityTier,
         zoneExhausted: Boolean(item.zoneExhaustionWarning),
+        pattern: item.pattern,
       });
       if (!qualityGate.allowed) {
         bumpSkip(qualityGate.reason || "filtro_qualidade_cron");
@@ -1324,14 +1408,16 @@ async function handleCronExecution(req: NextRequest) {
           process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()
       );
       if (
-        !requiresLiveAiApprovalForCrypto({
+        !requiresLiveAiApproval({
           asset: item.asset,
           geminiConfigured,
           judgeVerdict: judge.verdict,
           liveAiConfirmed: judge.liveAiConfirmed,
+          confidence: item.confidence,
+          patternGroupId: item.patternGroupId,
         })
       ) {
-        bumpSkip("cripto_exige_aprovar_ia_ao_vivo");
+        bumpSkip("exige_aprovar_ia_ao_vivo");
         continue;
       }
 
@@ -1377,6 +1463,7 @@ async function handleCronExecution(req: NextRequest) {
             realMacroTrend: item.realMacroTrend,
             institutionalZones: item.institutionalZoneSummary,
             aiJudgeVerdict: judge.verdict,
+            aiJudgeModel: judge.modelUsed,
             aiJudgeRationale: judge.rationale,
             origin: "cron_24x7",
           },
@@ -1545,6 +1632,7 @@ async function handleCronExecution(req: NextRequest) {
     patternGroups: activePatternGroups.enabledGroups,
     realAssetsScanned: totalRealAssetsScanned,
     pendingSignalsAudited: totalAuditedPending,
+    outcomeAlertsSent,
     signalsSent: dispatched.filter((d) => d.stage !== "PRE_ALERT").length,
     microSignalsSent: microSignalsSentThisRun,
     preAlertsSent,

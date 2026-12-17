@@ -54,6 +54,7 @@ export interface CronQualityGateInput {
   correlationNote?: string | null;
   liquidityTier?: "HIGH" | "NORMAL" | "LOW";
   zoneExhausted?: boolean;
+  pattern?: string | null;
 }
 
 export interface CronQualityGateResult {
@@ -99,6 +100,9 @@ export function evaluateCronSignalQuality(
   // 1. Trava universal de mercado sujo/travado (CHOP >= 50 -> 40% WR real vs 70,3% abaixo de 50)
   if (chop !== null && chop >= 50) {
     return { allowed: false, reason: "chop_elevado_mercado_sujo", isCrypto: crypto };
+  }
+  if (input.pattern && /DOJI|INDECIS/i.test(input.pattern)) {
+    return { allowed: false, reason: "candle_indecisao_doji", isCrypto: crypto };
   }
 
   const isInstitutionalReversalGroup =
@@ -196,10 +200,10 @@ export function evaluateCronSignalQuality(
       }
     }
 
-    // Anti-exaustão: ADX >= 38 — só libera se for Tendência Forte + CHOP < 45 + Confiança >= 85
+    // Anti-exaustão: ADX >= 38 — só libera se for Tendência Forte + CHOP < 40 + Confiança >= 92
     if (adx !== null && adx >= 38) {
       const passesExhaustionCheck =
-        strongTrend && (chop === null || chop < 45) && input.confidence >= 85;
+        strongTrend && (chop === null || chop < 40) && input.confidence >= 92;
       if (!passesExhaustionCheck) {
         return { allowed: false, reason: "tendencia_exausta_adx_alto", isCrypto: false };
       }
@@ -222,4 +226,29 @@ export function requiresLiveAiApprovalForCrypto(params: {
   if (!isCryptoAsset(params.asset)) return true;
   if (!params.geminiConfigured) return true;
   return params.judgeVerdict === "APROVAR" && Boolean(params.liveAiConfirmed);
+}
+
+/**
+ * Pós-IA Universal (Cripto + Forex): impede entradas por fallback/CAUTELA quando o Gemini pediu cautela
+ * ou sofreu 429 (reduzindo fortemente dias de loss em cascata), liberando apenas extremos >= 94% de setups validados.
+ */
+export function requiresLiveAiApproval(params: {
+  asset: string;
+  geminiConfigured: boolean;
+  judgeVerdict: string;
+  liveAiConfirmed?: boolean;
+  confidence?: number;
+  patternGroupId?: string | null;
+}): boolean {
+  if (!params.geminiConfigured) return true;
+  if (isCryptoAsset(params.asset)) {
+    return params.judgeVerdict === "APROVAR" && Boolean(params.liveAiConfirmed);
+  }
+  if (params.judgeVerdict === "APROVAR" && params.liveAiConfirmed) {
+    return true;
+  }
+  const conf = params.confidence ?? 0;
+  const isHighWrReversal =
+    params.patternGroupId === "RSI_BOLLINGER" || params.patternGroupId === "SMC_STRUCTURE";
+  return isHighWrReversal && conf >= 94;
 }

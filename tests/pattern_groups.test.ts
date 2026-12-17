@@ -36,10 +36,14 @@ import {
 import { evaluateCronSignalQuality } from "@/lib/analysis/cronQualityGate";
 import {
   clearCloudBankrollMemory,
+  hasCloudBankrollHistory,
+  loadCloudBankrollState,
   loadCloudPatternGroups,
   loadCloudTimeframeFilter,
+  saveCloudBankrollState,
   saveCloudPatternGroups,
   saveCloudTimeframeFilter,
+  type CloudBankrollPayload,
 } from "@/lib/persistence/bankrollCloudRepository";
 import { GET } from "@/app/api/cron/signals/route";
 import { buildActiveJudgePrompt } from "@/lib/ai/activeJudge";
@@ -688,7 +692,7 @@ describe("Arquitetura de 3 Camadas, 4 Pilares e Novos Combos Sinérgicos", () =>
     expect(prompt).toContain("Espaço Livre -> Resistência: +2.40×ATR");
   });
 
-  it("detecta exaustão por múltiplos toques recentes, Topo Duplo, OCO e liquidez por sessão", () => {
+  it("detecta exaustão por múltiplos toques recentes, Topo Duplo, OCO e liquidez por sessão", async () => {
     // 1. Série oscilando com 4 retestes recentes no topo 102.0 (>= 3 em <= 45 barras -> exaustão)
     const prices = [
       100, 100.5, 101.2, 102.0, 101.0, 100.2, 99.8, 100.4, 101.1, 101.98,
@@ -765,5 +769,48 @@ describe("Arquitetura de 3 Camadas, 4 Pilares e Novos Combos Sinérgicos", () =>
 
     const sundayCrypto = evaluateEconomicEventRisk("BTC/USDT", new Date("2026-12-20T15:00:00Z"));
     expect(sundayCrypto.liquidityTier).toBe("LOW");
+
+    // 5. Camada 2 no RSI_BOLLINGER: bloqueia reversão em banda quando ADX >= 25 / TREND
+    const trendRsiBb = makeBaseMock({
+      rsi: 28,
+      bbSignal: "LOWER_BAND_REJECTION",
+      triggerQuality: "STRONG_REJECTION_CALL",
+      chop: 38,
+      adx: 29.4,
+    });
+    trendRsiBb.marketRegime = {
+      ...trendRsiBb.marketRegime,
+      contextMode: "TREND",
+      efficiencyRatio: 0.61,
+    };
+    expect(
+      evaluateSimultaneousPatternGroups(trendRsiBb, ["RSI_BOLLINGER"], "EUR/JPY").bestMatch
+    ).toBeNull();
+
+    // 6. Blindagem Anti-Apagamento da Banca (hasCloudBankrollHistory)
+    const emptyPayload = {
+      version: 1,
+      updatedAt: "2026-12-17T10:00:00.000Z",
+      activeCurrency: "USD",
+      settingsBRL: {} as CloudBankrollPayload["settingsBRL"],
+      settingsUSD: {} as CloudBankrollPayload["settingsUSD"],
+      gerenBRL: { dailyEntries: {}, monthlyBalance: [] } as unknown as CloudBankrollPayload["gerenBRL"],
+      gerenUSD: { dailyEntries: {}, monthlyBalance: [] } as unknown as CloudBankrollPayload["gerenUSD"],
+      tradesBRL: [],
+      tradesUSD: [],
+      stakeMode: "standard",
+    } as CloudBankrollPayload;
+    const populatedPayload: CloudBankrollPayload = {
+      ...emptyPayload,
+      gerenBRL: {
+        dailyEntries: { 1: { finalBankroll: 1250 } },
+        monthlyBalance: [],
+      } as unknown as CloudBankrollPayload["gerenBRL"],
+    };
+    expect(hasCloudBankrollHistory(emptyPayload)).toBe(false);
+    expect(hasCloudBankrollHistory(populatedPayload)).toBe(true);
+    await saveCloudBankrollState(populatedPayload);
+    const loadedBank = await loadCloudBankrollState();
+    expect(hasCloudBankrollHistory(loadedBank.state)).toBe(true);
   });
 });
