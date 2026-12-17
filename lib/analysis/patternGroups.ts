@@ -420,7 +420,25 @@ function evaluateFiboPocGroup(
     (h) => h.includes("Volume POC") || h.includes("Volume Profile VAH")
   );
 
+  const lv = zones.levels;
+  const safeAtr =
+    Number.isFinite(base.volatility.atr) && base.volatility.atr > 0
+      ? base.volatility.atr
+      : Number.isFinite(base.marketRegime.atr) && base.marketRegime.atr > 0
+      ? base.marketRegime.atr
+      : 0;
+  const pocInsideGoldenPocket = Boolean(
+    lv?.poc &&
+      lv?.fiboGoldenMin &&
+      lv?.fiboGoldenMax &&
+      lv.poc >= lv.fiboGoldenMin - safeAtr * 0.65 &&
+      lv.poc <= lv.fiboGoldenMax + safeAtr * 0.65
+  );
+  const emaAlign = base.marketRegime.emaAlignment;
+
   const callMatches =
+    pocInsideGoldenPocket &&
+    emaAlign !== "BEARISH" &&
     callHasFibo &&
     callHasVpvr &&
     zones.triggerCandleQuality === "STRONG_REJECTION_CALL" &&
@@ -429,6 +447,8 @@ function evaluateFiboPocGroup(
     !mom.isOverextendedUp;
 
   const putMatches =
+    pocInsideGoldenPocket &&
+    emaAlign !== "BULLISH" &&
     putHasFibo &&
     putHasVpvr &&
     zones.triggerCandleQuality === "STRONG_REJECTION_PUT" &&

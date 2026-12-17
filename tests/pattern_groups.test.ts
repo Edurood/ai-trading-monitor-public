@@ -90,6 +90,12 @@ function makeBaseMock(overrides?: Partial<{
     ...snap.marketRegime,
     choppinessIndex: opts.chop,
     adx: opts.adx,
+    emaAlignment: "MIXED",
+    atr: 0.5,
+  };
+  snap.volatility = {
+    ...snap.volatility,
+    atr: 0.5,
   };
   snap.momentum = {
     ...snap.momentum,
@@ -131,6 +137,12 @@ function makeBaseMock(overrides?: Partial<{
     callWallObstacle: null,
     putWallObstacle: null,
     triggerCandleQuality: opts.triggerQuality,
+    levels: {
+      ...snap.institutionalZones.levels,
+      poc: 100.1,
+      fiboGoldenMin: 99.9,
+      fiboGoldenMax: 100.3,
+    },
   };
 
   return snap;
