@@ -355,16 +355,23 @@ export function evaluateMasterConsensus(input: MasterFilterInput): MasterConsens
     isIntersecting: false,
   };
 
+  const ema9BullForFibo = ema9 !== null && ema21 !== null ? ema9 > ema21 : false;
+  const ema9BearForFibo = ema9 !== null && ema21 !== null ? ema9 < ema21 : false;
   let touchedFiboRatio: string | null = null;
   if (effectiveFibonacci && effectiveFibonacci.levels.length > 0) {
     for (const lvl of effectiveFibonacci.levels) {
-      if (lvl.ratio <= 0 || lvl.ratio >= 1.0) continue; // ignora 0%, 100% e 161.8% na retração
+      if (lvl.ratio < 0.382 || lvl.ratio > 0.786) continue; // apenas níveis de retração válidos (38.2% a 78.6%)
       if (isTouchingPrice(currentClose, lvl.price, touchTolerance) ||
           isTouchingPrice(currentLow, lvl.price, touchTolerance) ||
           isTouchingPrice(currentHigh, lvl.price, touchTolerance)) {
         touchedFiboRatio = lvl.percentage;
         const isGolden = lvl.isGoldenZone || lvl.ratio === 0.618 || lvl.ratio === 0.5;
         const dir: ConsensusDirection = effectiveFibonacci.type === "ALTA" ? "CALL" : effectiveFibonacci.type === "BAIXA" ? "PUT" : "NEUTRO";
+        // Evita falso voto de Fibonacci velha contra EMA forte alinhada
+        const strongContraEma =
+          (dir === "CALL" && ema9BearForFibo && currentClose < lvl.price - touchTolerance * 0.25) ||
+          (dir === "PUT" && ema9BullForFibo && currentClose > lvl.price + touchTolerance * 0.25);
+        if (strongContraEma) continue;
         const conf = isGolden ? 90 : 72;
 
         fiboVote = {

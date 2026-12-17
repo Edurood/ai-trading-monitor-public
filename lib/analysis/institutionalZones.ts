@@ -241,26 +241,40 @@ export function analyzeInstitutionalZones(
     }
   }
 
-  // 1d) INDICADOR GIRASSOL (3-Level ZZ Semafor — confluência de exaustão/reversão em zona)
+  // 1d) INDICADOR GIRASSOL (3-Level ZZ Semafor — exige preço atual próximo ao ponto real do Girassol!)
   if (girassol) {
-    if (girassol.recentBottomGirassol && callFamilies.size >= 1) {
+    if (
+      girassol.recentBottomGirassol &&
+      callFamilies.size >= 1 &&
+      Math.abs(low - girassol.recentBottomGirassol.price) <= proximityBand * 1.4 &&
+      close >= girassol.recentBottomGirassol.price - proximityBand * 0.4
+    ) {
       callFamilies.add("GIRASSOL");
       callZoneHits.push(`🌻 Girassol N${girassol.recentBottomGirassol.level} Fundo`);
     }
-    if (girassol.recentTopGirassol && putFamilies.size >= 1) {
+    if (
+      girassol.recentTopGirassol &&
+      putFamilies.size >= 1 &&
+      Math.abs(high - girassol.recentTopGirassol.price) <= proximityBand * 1.4 &&
+      close <= girassol.recentTopGirassol.price + proximityBand * 0.4
+    ) {
       putFamilies.add("GIRASSOL");
       putZoneHits.push(`🌻 Girassol N${girassol.recentTopGirassol.level} Topo`);
     }
   }
 
-  // 2) FIBONACCI GOLDEN POCKET (50% - 61.8%)
+  // 2) FIBONACCI GOLDEN POCKET (50% - 61.8%) — exige swing recente ainda válido e sem fechamento rompendo o bolso
   const hasFiboPocket =
     fibo &&
     fibo.goldenPocket.min > 0 &&
     fibo.goldenPocket.max > 0 &&
     fibo.goldenPocket.max > fibo.goldenPocket.min;
+  const fiboPivotIsRecent =
+    fibo &&
+    (Math.max(fibo.swingHigh.index, fibo.swingLow.index) >= recentWindow.length - 65 ||
+      fibo.rejectionDetected);
 
-  if (fibo && hasFiboPocket) {
+  if (fibo && hasFiboPocket && fiboPivotIsRecent) {
     const gpMin = fibo.goldenPocket.min;
     const gpMax = fibo.goldenPocket.max;
     const inOrTouchingPocket =
@@ -268,10 +282,10 @@ export function analyzeInstitutionalZones(
       fibo.isPriceInGoldenPocket;
 
     if (inOrTouchingPocket) {
-      if (fibo.type === "ALTA" || fibo.direction === "COMPRA") {
+      if ((fibo.type === "ALTA" || fibo.direction === "COMPRA") && close >= gpMin - proximityBand * 0.35) {
         callFamilies.add("FIBONACCI");
         callZoneHits.push(`Fibonacci Golden Pocket (50%–61.8%)`);
-      } else if (fibo.type === "BAIXA" || fibo.direction === "VENDA") {
+      } else if ((fibo.type === "BAIXA" || fibo.direction === "VENDA") && close <= gpMax + proximityBand * 0.35) {
         putFamilies.add("FIBONACCI");
         putZoneHits.push(`Fibonacci Golden Pocket (50%–61.8%)`);
       }
