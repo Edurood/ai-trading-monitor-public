@@ -1,10 +1,15 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type {
   BankrollCurrency,
+  BankrollProfileMeta,
   BankrollSettings,
   GerenSpreadsheetState,
 } from "@/lib/banca";
 import type { RealExecutedTrade, StakeExecutionMode } from "@/lib/analysis/bankrollBridge";
+import {
+  normalizePayoutFilterConfig,
+  type PayoutFilterConfig,
+} from "@/lib/analysis/payoutFilter";
 
 /**
  * Sentinela reservada na tabela `analysis_records` (que já existe no Supabase em produção).
@@ -12,6 +17,16 @@ import type { RealExecutedTrade, StakeExecutionMode } from "@/lib/analysis/bankr
  */
 export const CLOUD_BANKROLL_ASSET_KEY = "__CLOUD_BANKROLL_STATE__";
 export const CLOUD_BANKROLL_TIMEFRAME_KEY = "CLOUD";
+
+export interface CustomBankrollCloudData {
+  activeCurrency: BankrollCurrency;
+  settingsBRL: BankrollSettings;
+  settingsUSD: BankrollSettings;
+  gerenBRL: GerenSpreadsheetState;
+  gerenUSD: GerenSpreadsheetState;
+  tradesBRL: RealExecutedTrade[];
+  tradesUSD: RealExecutedTrade[];
+}
 
 export interface CloudBankrollPayload {
   version: 1;
@@ -26,9 +41,14 @@ export interface CloudBankrollPayload {
   stakeMode: StakeExecutionMode;
   /** Timestamp ISO da última limpeza global de sinais antigos (sincroniza entre PCs) */
   signalsClearedAt?: string | null;
+  /** Suporte a múltiplas bancas / plataformas personalizadas */
+  activeProfileId?: string;
+  profiles?: BankrollProfileMeta[];
+  customProfilesData?: Record<string, CustomBankrollCloudData>;
 }
 
 let memoryCloudState: CloudBankrollPayload | null = null;
+let memoryPayoutFilter: PayoutFilterConfig | null = null;
 let cachedSupabase: { key: string; client: SupabaseClient } | null = null;
 
 function getSupabaseAdminClient(): SupabaseClient | null {
@@ -136,7 +156,7 @@ export async function saveCloudBankrollState(
     try {
       const { data: existingRows, error: selectErr } = await client
         .from("analysis_records")
-        .select("id")
+        .select("id, factors")
         .eq("asset", CLOUD_BANKROLL_ASSET_KEY)
         .order("analyzed_at", { ascending: false })
         .limit(1);
@@ -151,11 +171,21 @@ export async function saveCloudBankrollState(
       }
 
       if (Array.isArray(existingRows) && existingRows.length > 0 && existingRows[0]?.id !== undefined) {
+        const existingFactors =
+          existingRows[0]?.factors && typeof existingRows[0].factors === "object"
+            ? (existingRows[0].factors as Record<string, unknown>)
+            : {};
+        const preservedPayoutFilter =
+          existingFactors.__payoutFilter ?? memoryPayoutFilter ?? undefined;
         const { error: updateErr } = await client
           .from("analysis_records")
           .update({
             analyzed_at: normalized.updatedAt,
-            factors: { __cloudBankroll: normalized },
+            factors: {
+              ...existingFactors,
+              __cloudBankroll: normalized,
+              ...(preservedPayoutFilter ? { __payoutFilter: preservedPayoutFilter } : {}),
+            },
           })
           .eq("id", existingRows[0].id);
 
@@ -179,7 +209,10 @@ export async function saveCloudBankrollState(
         classification: "AGUARDAR",
         score: 0,
         confidence: 0,
-        factors: { __cloudBankroll: normalized },
+        factors: {
+          __cloudBankroll: normalized,
+          ...(memoryPayoutFilter ? { __payoutFilter: memoryPayoutFilter } : {}),
+        },
         expiration: 1,
         result: null,
       });
@@ -213,4 +246,112 @@ export async function saveCloudBankrollState(
 
 export function clearCloudBankrollMemory(): void {
   memoryCloudState = null;
+  memoryPayoutFilter = null;
+}
+
+export async function loadCloudPayoutFilter(): Promise<{
+  config: PayoutFilterConfig | null;
+  isSupabaseActive: boolean;
+}> {
+  const client = getSupabaseAdminClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from("analysis_records")
+        .select("id, factors")
+        .eq("asset", CLOUD_BANKROLL_ASSET_KEY)
+        .order("analyzed_at", { ascending: false })
+        .limit(1);
+
+      if (!error && Array.isArray(data) && data.length > 0) {
+        const row = data[0];
+        if (row?.factors && typeof row.factors === "object") {
+          const factors = row.factors as Record<string, unknown>;
+          if (factors.__payoutFilter && typeof factors.__payoutFilter === "object") {
+            const normalized = normalizePayoutFilterConfig(
+              factors.__payoutFilter as Partial<PayoutFilterConfig>
+            );
+            memoryPayoutFilter = normalized;
+            return { config: normalized, isSupabaseActive: true };
+          }
+        }
+      }
+      return { config: memoryPayoutFilter, isSupabaseActive: true };
+    } catch {}
+  }
+
+  return { config: memoryPayoutFilter, isSupabaseActive: false };
+}
+
+export async function saveCloudPayoutFilter(
+  input: Partial<PayoutFilterConfig>
+): Promise<{
+  config: PayoutFilterConfig;
+  isPersistedToDatabase: boolean;
+  dbError?: string;
+}> {
+  const normalized = normalizePayoutFilterConfig({
+    ...input,
+    updatedAt: input.updatedAt || new Date().toISOString(),
+  });
+  memoryPayoutFilter = normalized;
+
+  const client = getSupabaseAdminClient();
+  if (client) {
+    try {
+      const { data: existingRows, error: selectErr } = await client
+        .from("analysis_records")
+        .select("id, factors")
+        .eq("asset", CLOUD_BANKROLL_ASSET_KEY)
+        .order("analyzed_at", { ascending: false })
+        .limit(1);
+
+      if (!selectErr && Array.isArray(existingRows) && existingRows.length > 0 && existingRows[0]?.id !== undefined) {
+        const existingFactors =
+          existingRows[0]?.factors && typeof existingRows[0].factors === "object"
+            ? (existingRows[0].factors as Record<string, unknown>)
+            : {};
+        const { error: updateErr } = await client
+          .from("analysis_records")
+          .update({
+            factors: {
+              ...existingFactors,
+              __payoutFilter: normalized,
+            },
+          })
+          .eq("id", existingRows[0].id);
+
+        if (!updateErr) {
+          return { config: normalized, isPersistedToDatabase: true };
+        }
+        return { config: normalized, isPersistedToDatabase: false, dbError: updateErr.message };
+      }
+
+      const { error: insertErr } = await client.from("analysis_records").insert({
+        asset: CLOUD_BANKROLL_ASSET_KEY,
+        timeframe: CLOUD_BANKROLL_TIMEFRAME_KEY,
+        analyzed_at: normalized.updatedAt || new Date().toISOString(),
+        entry_price: null,
+        signal: "AGUARDAR",
+        classification: "AGUARDAR",
+        score: 0,
+        confidence: 0,
+        factors: { __payoutFilter: normalized },
+        expiration: 1,
+        result: null,
+      });
+      if (!insertErr) {
+        return { config: normalized, isPersistedToDatabase: true };
+      }
+      return { config: normalized, isPersistedToDatabase: false, dbError: insertErr.message };
+    } catch (err) {
+      return {
+        config: normalized,
+        isPersistedToDatabase: false,
+        dbError: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  return { config: normalized, isPersistedToDatabase: false };
 }

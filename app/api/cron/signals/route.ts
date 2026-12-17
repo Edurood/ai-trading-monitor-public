@@ -10,6 +10,17 @@ import {
   filterAssetsByMinPayout,
 } from "@/lib/market/assets";
 import {
+  AVAILABLE_PAYOUT_TIERS,
+  DEFAULT_PAYOUT_FILTER_CONFIG,
+  describePayoutFilter,
+  getPayoutFilterFromPreset,
+  normalizePayoutFilterConfig,
+  resolvePayoutFilterAssets,
+  type PayoutFilterConfig,
+  type PayoutFilterPresetId,
+} from "@/lib/analysis/payoutFilter";
+import { loadCloudPayoutFilter } from "@/lib/persistence/bankrollCloudRepository";
+import {
   buildAssetMemorySummary,
   evaluateSetupBayesianTrust,
   type HistoricalOutcomeSample,
@@ -488,6 +499,8 @@ async function handleCronExecution(req: NextRequest) {
     expiration?: number;
     recommendedStakeBRL?: number;
     dryRun?: boolean;
+    payoutFilter?: Partial<PayoutFilterConfig>;
+    assets?: string[];
   } = {};
 
   if (req.method === "POST") {
@@ -552,13 +565,65 @@ async function handleCronExecution(req: NextRequest) {
     Number(bodyOverrides.recommendedStakeBRL ?? process.env.CRON_RECOMMENDED_STAKE_BRL) || 5
   );
   const payoutPercent = Math.max(50, Math.min(99, Number(process.env.CRON_PAYOUT_PERCENT) || 87));
-  const rawMinPayout =
-    url.searchParams.get("minPayout") ?? process.env.CRON_MIN_PAYOUT_PERCENT;
-  const minPayoutPercent =
-    rawMinPayout !== null && rawMinPayout !== undefined && String(rawMinPayout).trim() !== ""
-      ? Math.max(0, Math.min(99, Number(rawMinPayout) || 0))
-      : DEFAULT_CRON_MIN_PAYOUT_PERCENT;
-  const scanAssets = filterAssetsByMinPayout(PRIORITY_EBINEX_ASSETS, minPayoutPercent);
+  const queryAssets = url.searchParams.get("assets");
+  const queryPayouts = url.searchParams.get("payouts");
+  const queryPreset = url.searchParams.get("preset") as PayoutFilterPresetId | null;
+  const queryMinPayout = url.searchParams.get("minPayout");
+
+  let activePayoutFilter: PayoutFilterConfig = DEFAULT_PAYOUT_FILTER_CONFIG;
+  let scanAssets: string[];
+
+  if (Array.isArray(bodyOverrides.assets) && bodyOverrides.assets.length > 0) {
+    scanAssets = bodyOverrides.assets.map((a) => a.trim()).filter(Boolean).slice(0, 30);
+    activePayoutFilter = normalizePayoutFilterConfig({ focusedAssets: scanAssets });
+  } else if (bodyOverrides.payoutFilter) {
+    activePayoutFilter = normalizePayoutFilterConfig(bodyOverrides.payoutFilter);
+    scanAssets = resolvePayoutFilterAssets(activePayoutFilter, PRIORITY_EBINEX_ASSETS);
+  } else if (queryAssets) {
+    scanAssets = queryAssets.split(",").map((a) => a.trim()).filter(Boolean).slice(0, 30);
+    activePayoutFilter = normalizePayoutFilterConfig({ focusedAssets: scanAssets });
+  } else if (queryPreset && queryPreset !== "CUSTOM") {
+    activePayoutFilter = getPayoutFilterFromPreset(queryPreset);
+    scanAssets = resolvePayoutFilterAssets(activePayoutFilter, PRIORITY_EBINEX_ASSETS);
+  } else if (queryPayouts) {
+    const tiers = queryPayouts
+      .split(",")
+      .map((v) => Math.round(Number(v)))
+      .filter((v) => AVAILABLE_PAYOUT_TIERS.includes(v));
+    activePayoutFilter = normalizePayoutFilterConfig({ enabledPayouts: tiers });
+    scanAssets = resolvePayoutFilterAssets(activePayoutFilter, PRIORITY_EBINEX_ASSETS);
+  } else if (queryMinPayout !== null && queryMinPayout.trim() !== "") {
+    const minPayoutPercent = Math.max(0, Math.min(99, Number(queryMinPayout) || 0));
+    scanAssets = filterAssetsByMinPayout(PRIORITY_EBINEX_ASSETS, minPayoutPercent);
+    activePayoutFilter = normalizePayoutFilterConfig({
+      enabledPayouts: AVAILABLE_PAYOUT_TIERS.filter((t) => t >= minPayoutPercent),
+    });
+  } else {
+    const { config: cloudFilter } = await loadCloudPayoutFilter();
+    if (cloudFilter) {
+      activePayoutFilter = cloudFilter;
+      scanAssets = resolvePayoutFilterAssets(activePayoutFilter, PRIORITY_EBINEX_ASSETS);
+    } else if (process.env.CRON_ASSETS?.trim()) {
+      scanAssets = process.env.CRON_ASSETS.split(",").map((a) => a.trim()).filter(Boolean).slice(0, 30);
+      activePayoutFilter = normalizePayoutFilterConfig({ focusedAssets: scanAssets });
+    } else if (process.env.CRON_PAYOUT_TIERS?.trim()) {
+      const tiers = process.env.CRON_PAYOUT_TIERS.split(",")
+        .map((v) => Math.round(Number(v)))
+        .filter((v) => AVAILABLE_PAYOUT_TIERS.includes(v));
+      activePayoutFilter = normalizePayoutFilterConfig({ enabledPayouts: tiers });
+      scanAssets = resolvePayoutFilterAssets(activePayoutFilter, PRIORITY_EBINEX_ASSETS);
+    } else if (process.env.CRON_MIN_PAYOUT_PERCENT?.trim()) {
+      const minPayoutPercent = Math.max(0, Math.min(99, Number(process.env.CRON_MIN_PAYOUT_PERCENT) || 0));
+      scanAssets = filterAssetsByMinPayout(PRIORITY_EBINEX_ASSETS, minPayoutPercent);
+      activePayoutFilter = normalizePayoutFilterConfig({
+        enabledPayouts: AVAILABLE_PAYOUT_TIERS.filter((t) => t >= minPayoutPercent),
+      });
+    } else {
+      const minPayoutPercent = DEFAULT_CRON_MIN_PAYOUT_PERCENT;
+      scanAssets = filterAssetsByMinPayout(PRIORITY_EBINEX_ASSETS, minPayoutPercent);
+      activePayoutFilter = DEFAULT_PAYOUT_FILTER_CONFIG;
+    }
+  }
 
   // 1. Carrega histórico persistido para deduplicação + cooldown + aprendizado Bayesiano + lista exata de pendentes
   const historyRecords = await listAnalysisHistory({ limit: 500 });
@@ -1378,6 +1443,12 @@ async function handleCronExecution(req: NextRequest) {
     telegramConfigured: Boolean(telegramToken && telegramChatId),
     scannedTimeframes: targetTimeframes,
     minScore,
+    payoutFilter: {
+      presetId: activePayoutFilter.presetId,
+      enabledPayouts: activePayoutFilter.enabledPayouts,
+      assetsCount: scanAssets.length,
+      summary: describePayoutFilter(activePayoutFilter),
+    },
     realAssetsScanned: totalRealAssetsScanned,
     pendingSignalsAudited: totalAuditedPending,
     signalsSent: dispatched.filter((d) => d.stage !== "PRE_ALERT").length,

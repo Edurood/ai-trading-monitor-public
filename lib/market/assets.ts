@@ -52,7 +52,7 @@ export const ASSET_CATALOG: AssetInfo[] = [
     decimals: 2,
     tick: 15.0,
     basePrice: 83150.0,
-    payout: 88,
+    payout: 90,
     popular: true,
   },
   {
@@ -64,7 +64,7 @@ export const ASSET_CATALOG: AssetInfo[] = [
     decimals: 2,
     tick: 0.8,
     basePrice: 2670.0,
-    payout: 88,
+    payout: 90,
     popular: true,
   },
   {
@@ -76,7 +76,7 @@ export const ASSET_CATALOG: AssetInfo[] = [
     decimals: 2,
     tick: 0.1,
     basePrice: 117.8,
-    payout: 87,
+    payout: 90,
     popular: true,
   },
   {
