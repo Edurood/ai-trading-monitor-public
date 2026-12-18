@@ -432,9 +432,49 @@ async function scanSingleAsset(
   if (!fetched || fetched.candles.length < 25) return null;
 
   const ordered = sortCandles(fetched.candles);
-  const formingCandle = ordered[ordered.length - 1];
+  const tfMs = getTimingThresholds(timeframe).tfSec * 1000;
+  const nowMs = Date.now();
+  const parseCandleUtcMs = (dt?: string): number | null => {
+    if (!dt) return null;
+    let norm = dt.trim();
+    if (!norm.includes("T")) norm = norm.replace(" ", "T");
+    if (!norm.endsWith("Z") && !/[+-]\d{2}(?::?\d{2})?$/.test(norm)) norm += "Z";
+    const ms = Date.parse(norm);
+    return Number.isFinite(ms) ? ms : null;
+  };
+
+  let formingCandle = ordered[ordered.length - 1];
+  let formingDatetimeForTiming = formingCandle?.datetime;
   // Zero Repaint: decisão principal analisa APENAS velas definitivamente fechadas (lightweight pula só módulos pesados de UI)
-  const closedCandles = ordered.length >= 26 ? ordered.slice(0, -1) : ordered;
+  let closedCandles = ordered.length >= 26 ? ordered.slice(0, -1) : ordered;
+
+  const tailStartMs = parseCandleUtcMs(formingCandle?.datetime);
+  if (tailStartMs !== null && Math.abs(nowMs - tailStartMs) < 24 * 3600_000) {
+    const strictlyClosed = ordered.filter((c) => {
+      const startMs = parseCandleUtcMs(c.datetime);
+      return startMs !== null && startMs + tfMs <= nowMs;
+    });
+    if (strictlyClosed.length >= 25) {
+      closedCandles = strictlyClosed;
+      const unclosedTail = ordered[strictlyClosed.length];
+      if (unclosedTail) {
+        formingCandle = unclosedTail;
+        formingDatetimeForTiming = unclosedTail.datetime;
+      } else {
+        const lastClosedMs =
+          parseCandleUtcMs(strictlyClosed[strictlyClosed.length - 1]?.datetime) ?? tailStartMs;
+        const expectedCurrentStartMs = lastClosedMs + tfMs;
+        if (nowMs >= expectedCurrentStartMs && nowMs - expectedCurrentStartMs < tfMs) {
+          formingDatetimeForTiming = new Date(expectedCurrentStartMs)
+            .toISOString()
+            .replace("T", " ")
+            .slice(0, 19);
+        } else {
+          formingDatetimeForTiming = strictlyClosed[strictlyClosed.length - 1]?.datetime;
+        }
+      }
+    }
+  }
 
   const closedAnalysis = analyzeMarketSnapshot(closedCandles, undefined, timeframe, {
     candlesAlreadyClosed: true,
@@ -486,7 +526,7 @@ async function scanSingleAsset(
   // quando NÃO há sinal fechado E estamos realmente dentro da janela antecipada de pré-alerta da Ebinex!
   const prelimTiming = evaluateEntryTimingWindow({
     timeframe,
-    formingCandleDatetime: formingCandle?.datetime,
+    formingCandleDatetime: formingDatetimeForTiming,
     closedSignal: closedPrimarySignal,
     liveSignal: "AGUARDAR",
     macroBlocked: economicRisk.shouldBlockSignals,
@@ -522,7 +562,7 @@ async function scanSingleAsset(
   const timing = shouldEvaluateLiveForming
     ? evaluateEntryTimingWindow({
         timeframe,
-        formingCandleDatetime: formingCandle?.datetime,
+        formingCandleDatetime: formingDatetimeForTiming,
         closedSignal: closedPrimarySignal,
         liveSignal: livePrimarySignal,
         macroBlocked: economicRisk.shouldBlockSignals,
@@ -762,11 +802,16 @@ async function scanSingleAsset(
     ])
   ).slice(0, 5);
 
+  const filteredClosedSignalReasons =
+    closedBestMatch && closedBestMatch.groupId !== "CONFLUENCE_SNIPER"
+      ? (closedAnalysis.signal.reasons || []).filter((r) => !r.includes("Bloqueado pelo Filtro de Veto"))
+      : closedAnalysis.signal.reasons || [];
+
   const closedReasons = Array.from(
     new Set([
       ...(closedBestMatch?.reasons || []),
       ...m5ZoneReasons,
-      ...(closedAnalysis.signal.reasons || []),
+      ...filteredClosedSignalReasons,
       ...(closedAnalysis.confluences.factors || []),
     ])
   ).slice(0, 5);
@@ -881,7 +926,7 @@ async function scanSingleAsset(
           : "MODERADO"
         : liveAnalysis.signal.classification,
       liveFormingConfluences,
-      formingCandleTime: formingCandle?.datetime ?? "",
+      formingCandleTime: formingDatetimeForTiming ?? formingCandle?.datetime ?? "",
       classification: effectiveClassification,
       score: effectiveScore,
       confidence: effectiveConfidence,

@@ -123,6 +123,7 @@ export async function fetchYahooFinanceCandles(params: {
 
     const candles: Candle[] = [];
     let lastValidEpochSec = 0;
+    let lastBucketSec = -1;
 
     for (let i = 0; i < timestamps.length; i++) {
       const ts = timestamps[i];
@@ -147,22 +148,41 @@ export async function fetchYahooFinanceCandles(params: {
       }
       lastValidEpochSec = ts;
       const vol = quote.volume?.[i];
+      const numVol = typeof vol === "number" && Number.isFinite(vol) ? vol : 0;
+      const bucketSec =
+        cfg.tfSeconds <= 3600 ? Math.floor(ts / cfg.tfSeconds) * cfg.tfSeconds : ts;
+
+      if (candles.length > 0 && bucketSec === lastBucketSec) {
+        const prev = candles[candles.length - 1];
+        prev.high = Math.max(Number(prev.high), h).toFixed(decimals);
+        prev.low = Math.min(Number(prev.low), l).toFixed(decimals);
+        prev.close = c.toFixed(decimals);
+        prev.volume = Math.max(Number(prev.volume ?? 0), numVol);
+        continue;
+      }
+
+      lastBucketSec = bucketSec;
       candles.push({
-        datetime: formatUtcDatetime(ts * 1000),
+        datetime: formatUtcDatetime(bucketSec * 1000),
         open: o.toFixed(decimals),
         high: h.toFixed(decimals),
         low: l.toFixed(decimals),
         close: c.toFixed(decimals),
-        volume: typeof vol === "number" && Number.isFinite(vol) ? vol : 0,
+        volume: numVol,
       });
     }
 
     if (candles.length < 25) return null;
 
-    // Guarda de frescor: evita gerar sinais em pares de Forex/Ouro fechados (ex.: fim de semana ou feriado)
+    // Guarda de frescor estrita: evita operar em feeds atrasados 10-15 min ou mercado fechado
     if (requireFresh && lastValidEpochSec > 0) {
       const ageSec = Math.floor(Date.now() / 1000) - lastValidEpochSec;
-      const maxAllowedAgeSec = Math.max(cfg.tfSeconds * 4, 900); // até 15 min (M1/M5) ou 4 velas
+      const maxAllowedAgeSec =
+        cfg.tfSeconds <= 60
+          ? 240
+          : cfg.tfSeconds <= 300
+          ? 480
+          : Math.max(cfg.tfSeconds * 3, 900);
       if (ageSec > maxAllowedAgeSec) {
         return null;
       }

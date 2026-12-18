@@ -969,8 +969,23 @@ async function handleCronExecution(req: NextRequest) {
             recentCandles: assetCandles,
           });
 
-          if (!preJudge.approved) {
-            bumpSkip("pre_alerta_vetado_ia");
+          const geminiConfiguredPre = Boolean(
+            process.env.GEMINI_API_KEY?.trim() ||
+              process.env.GOOGLE_API_KEY?.trim() ||
+              process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()
+          );
+          if (
+            !preJudge.approved ||
+            !requiresLiveAiApproval({
+              asset: item.asset,
+              geminiConfigured: geminiConfiguredPre,
+              judgeVerdict: preJudge.verdict,
+              liveAiConfirmed: preJudge.liveAiConfirmed,
+              confidence: preConf,
+              patternGroupId: item.patternGroupId,
+            })
+          ) {
+            bumpSkip(!preJudge.approved ? "pre_alerta_vetado_ia" : "exige_aprovar_ia_ao_vivo");
             continue;
           }
 

@@ -141,6 +141,14 @@ export function evaluateCronSignalQuality(
     if (crypto && chop !== null && chop >= 46) {
       return { allowed: false, reason: "cripto_chop_acima_45", isCrypto: true };
     }
+    if (input.patternGroupId === "SMC_STRUCTURE") {
+      if (input.confidence < 74) {
+        return { allowed: false, reason: "smc_confianca_insuficiente", isCrypto: crypto };
+      }
+      if (chop !== null && chop >= 44) {
+        return { allowed: false, reason: "smc_chop_acima_44", isCrypto: crypto };
+      }
+    }
     if (crypto && HIGH_NOISE_CRYPTO_ASSETS.has(input.asset.toUpperCase())) {
       if (input.realMacroTrend && !isDirectionalMacro(input.realMacroTrend)) {
         return { allowed: false, reason: "cripto_ruidosa_exige_macro_direcional", isCrypto: true };

@@ -960,6 +960,9 @@ function evaluateInstitutionalDefenseGroup(
       mom.macdDivergence === "REGULAR_BULLISH" ||
       mom.obvDivergence === "BULLISH";
     const hasAbsorb = edge.volumeAbsorption.type === "BULLISH_ABSORPTION";
+    if (reg.emaAlignment === "BEARISH" && reg.adx >= 30 && !hasAbsorb && mom.vwapTouchRejection !== "BULLISH_REJECTION") {
+      return null;
+    }
     const score = clampScore(78 + (hasDiv ? 5 : 2) + (hasAbsorb ? 4 : 0), 76, 97);
     const confidence = clampScore(70 + (hasDiv ? 5 : 2) + (hasAbsorb ? 4 : 0), 68, 95);
     return {
@@ -992,6 +995,9 @@ function evaluateInstitutionalDefenseGroup(
       mom.macdDivergence === "REGULAR_BEARISH" ||
       mom.obvDivergence === "BEARISH";
     const hasAbsorb = edge.volumeAbsorption.type === "BEARISH_ABSORPTION";
+    if (reg.emaAlignment === "BULLISH" && reg.adx >= 30 && !hasAbsorb && mom.vwapTouchRejection !== "BEARISH_REJECTION") {
+      return null;
+    }
     const score = clampScore(78 + (hasDiv ? 5 : 2) + (hasAbsorb ? 4 : 0), 76, 97);
     const confidence = clampScore(70 + (hasDiv ? 5 : 2) + (hasAbsorb ? 4 : 0), 68, 95);
     return {

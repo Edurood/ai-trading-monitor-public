@@ -96,6 +96,8 @@ export function evaluateEntryTimingWindow(params: {
     const rawElapsed = Math.floor((nowMs - candleStartMs) / 1000);
     if (rawElapsed >= 0 && rawElapsed < tfSec) {
       secondsElapsed = rawElapsed;
+    } else if (rawElapsed >= tfSec && rawElapsed < 24 * 3600) {
+      secondsElapsed = rawElapsed;
     } else {
       secondsElapsed = Math.floor((nowMs / 1000) % tfSec);
     }

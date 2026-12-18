@@ -66,12 +66,10 @@ const MAX_CALLS_PER_HOUR = 45; // Distribui cota ao longo de 24h sem estourar
 const DAILY_MAX_CALLS = 180; // Teto diário seguro com folga para uso interativo + Cron 24/7
 const RATE_LIMIT_COOLDOWN_MS = 90_000; // Circuit breaker automático se receber HTTP 429
 export const GEMINI_MODELS_CASCADE: ReadonlyArray<{ model: string; disableThinking: boolean }> = [
-  { model: "gemini-2.5-flash-lite", disableThinking: false },
-  { model: "gemini-2.5-flash", disableThinking: true },
-  { model: "gemini-flash-latest", disableThinking: false },
   { model: "gemini-3.5-flash-lite", disableThinking: false },
+  { model: "gemini-flash-lite-latest", disableThinking: false },
   { model: "gemini-3.5-flash", disableThinking: false },
-  { model: "gemini-3.0-flash", disableThinking: false },
+  { model: "gemini-flash-latest", disableThinking: false },
 ];
 
 let discoveredModelCache: { expiresAt: number; models: string[] } | null = null;
@@ -472,6 +470,7 @@ export async function runActiveAIJudge(input: ActiveJudgeInput): Promise<ActiveJ
     const prompt = buildActiveJudgePrompt(input);
 
     let lastErr = "";
+    let quotaErrCount = 0;
     const candidates: Array<{ model: string; disableThinking: boolean }> = [
       ...GEMINI_MODELS_CASCADE,
     ];
@@ -528,9 +527,7 @@ export async function runActiveAIJudge(input: ActiveJudgeInput): Promise<ActiveJ
       } catch (innerErr) {
         lastErr = `[${step.model}] ${sanitizeGeminiError(innerErr)}`;
         if (isGeminiQuotaError(innerErr)) {
-          // Proteção imediata contra 429: ativa circuit breaker de 90s e para de insistir em outros modelos
-          recordGeminiRateLimitCooldown();
-          break;
+          quotaErrCount += 1;
         }
         if (idx === candidates.length - 1 && !triedDiscovery) {
           triedDiscovery = true;
@@ -542,6 +539,9 @@ export async function runActiveAIJudge(input: ActiveJudgeInput): Promise<ActiveJ
           }
         }
       }
+    }
+    if (quotaErrCount > 0 && quotaErrCount === candidates.length) {
+      recordGeminiRateLimitCooldown();
     }
     throw new Error(lastErr || "Falha em todos os modelos Gemini");
   } catch (err) {
