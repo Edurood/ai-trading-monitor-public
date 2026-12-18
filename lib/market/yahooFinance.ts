@@ -82,12 +82,10 @@ export async function fetchYahooFinanceCandles(params: {
 
   const tfUpper = timeframe.toUpperCase();
   const cfg = YAHOO_INTERVAL_MAP[tfUpper] ?? YAHOO_INTERVAL_MAP.M5;
-  // Range adaptativo: no Cron (limit <= 260) baixa metade do JSON para economizar CPU na Vercel;
-  // no gráfico visual (limit >= 500) mantém histórico profundo completo (2d/5d).
   const effectiveRange =
-    limit <= 260 && tfUpper === "M1"
+    limit <= 500 && tfUpper === "M1"
       ? "1d"
-      : limit <= 260 && (tfUpper === "M5" || tfUpper === "M15")
+      : limit <= 500 && tfUpper === "M5"
       ? "2d"
       : cfg.range;
   const enc = encodeURIComponent(yahooSymbol);

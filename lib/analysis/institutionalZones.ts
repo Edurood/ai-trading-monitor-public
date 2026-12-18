@@ -110,23 +110,34 @@ export function analyzeInstitutionalZones(
   const wallThreshold = safeAtr * 0.75;
 
   // Janela profunda (até 1.000 velas = padrão MT4 SRZ_Bars=1000) para DonForex, Admiral H1/H4/D1 e Girassol;
-  // Janela recente (120 velas) para Fibonacci e Volume Profile (POC/VAH/VAL) manterem foco no swing ativo.
+  // Fibonacci usa até 300 velas (ZigZag filtrado por ATR fica estático na perna até nova pernada/invalidação);
+  // Volume Profile usa o dia UTC atual (ou últimas 288 velas / sessão fixa >= 40 velas), sem deslizar a cada barra M1.
   const deepWindow = candles.slice(-1000);
-  const recentWindow = candles.slice(-120);
+  const fiboWindow = candles.slice(-300);
+
+  let vpStartIdx = Math.max(0, deepWindow.length - Math.min(288, deepWindow.length));
+  const lastDayPrefix = (last.datetime || "").slice(0, 10);
+  if (lastDayPrefix && /^\d{4}-\d{2}-\d{2}$/.test(lastDayPrefix)) {
+    const firstSameDayIdx = deepWindow.findIndex((c) => (c.datetime || "").startsWith(lastDayPrefix));
+    if (firstSameDayIdx >= 0 && deepWindow.length - firstSameDayIdx >= 36) {
+      vpStartIdx = firstSameDayIdx;
+    }
+  }
+
   let fibo: FibonacciAnalysis | null = null;
   let vp: VolumeProfileResult | null = null;
   let df: DonForexResult | null = null;
 
   try {
-    fibo = calculateFibonacci(recentWindow);
+    fibo = calculateFibonacci(fiboWindow, undefined, { atr: safeAtr });
   } catch {
     fibo = null;
   }
   try {
-    vp = calculateVolumeProfile(recentWindow, {
-      startIndex: Math.max(0, recentWindow.length - 100),
-      endIndex: recentWindow.length - 1,
-      rowsCount: 24,
+    vp = calculateVolumeProfile(deepWindow, {
+      startIndex: vpStartIdx,
+      endIndex: deepWindow.length - 1,
+      rowsCount: 32,
     });
   } catch {
     vp = null;
@@ -288,18 +299,14 @@ export function analyzeInstitutionalZones(
     }
   }
 
-  // 2) FIBONACCI GOLDEN POCKET (50% - 61.8%) — exige swing recente ainda válido e sem fechamento rompendo o bolso
+  // 2) FIBONACCI GOLDEN POCKET (50% - 61.8%) — ancorado na pernada ZigZag válida (estática até romper 0%/100%)
   const hasFiboPocket =
     fibo &&
     fibo.goldenPocket.min > 0 &&
     fibo.goldenPocket.max > 0 &&
     fibo.goldenPocket.max > fibo.goldenPocket.min;
-  const fiboPivotIsRecent =
-    fibo &&
-    (Math.max(fibo.swingHigh.index, fibo.swingLow.index) >= recentWindow.length - 65 ||
-      fibo.rejectionDetected);
 
-  if (fibo && hasFiboPocket && fiboPivotIsRecent && fibo.isValidSwing !== false) {
+  if (fibo && hasFiboPocket && fibo.isValidSwing !== false) {
     const gpMin = fibo.goldenPocket.min;
     const gpMax = fibo.goldenPocket.max;
     const inOrTouchingPocket =
@@ -317,31 +324,24 @@ export function analyzeInstitutionalZones(
     }
   }
 
-  // 3) VOLUME PROFILE (POC, VAH, VAL)
+  // 3) VOLUME PROFILE DA SESSÃO (POC, VAH, VAL) — direcional pelo lado de aproximação (sem criar falso bloqueio local)
   const poc = vp && vp.poc > 0 ? vp.poc : null;
   const vah = vp && vp.vah > 0 ? vp.vah : null;
   const val = vp && vp.val > 0 ? vp.val : null;
+  const prevClose = candles.length >= 2 ? Number(candles[candles.length - 2].close) : open;
 
   if (poc !== null) {
-    // POC agindo como suporte para CALL (preço testou de cima para baixo e segurou)
-    if (low <= poc + proximityBand * 0.4 && close >= poc - proximityBand * 0.25) {
+    const approachedFromAbove = prevClose >= poc - proximityBand * 0.1 || open >= poc;
+    const approachedFromBelow = prevClose <= poc + proximityBand * 0.1 || open <= poc;
+    // POC agindo como suporte para CALL (preço veio de cima, testou POC e segurou acima)
+    if (approachedFromAbove && low <= poc + proximityBand * 0.4 && close >= poc - proximityBand * 0.2) {
       callFamilies.add("VPVR");
-      callZoneHits.push(`Volume POC (Defesa Compradora)`);
+      callZoneHits.push(`Volume POC Sessão (Defesa Compradora)`);
     }
-    // POC agindo como resistência para PUT (preço testou de baixo para cima e rejeitou)
-    if (high >= poc - proximityBand * 0.4 && close <= poc + proximityBand * 0.25) {
+    // POC agindo como resistência para PUT (preço veio de baixo, testou POC e rejeitou abaixo)
+    if (approachedFromBelow && high >= poc - proximityBand * 0.4 && close <= poc + proximityBand * 0.2) {
       putFamilies.add("VPVR");
-      putZoneHits.push(`Volume POC (Defesa Vendedora)`);
-    }
-
-    // Parede de POC logo na frente do movimento
-    const distPocAbove = poc - close;
-    if (!callWallObstacle && distPocAbove > safeAtr * 0.12 && distPocAbove < wallThreshold) {
-      callWallObstacle = `Volume POC bloqueando a ${(distPocAbove / safeAtr).toFixed(2)}×ATR acima`;
-    }
-    const distPocBelow = close - poc;
-    if (!putWallObstacle && distPocBelow > safeAtr * 0.12 && distPocBelow < wallThreshold) {
-      putWallObstacle = `Volume POC bloqueando a ${(distPocBelow / safeAtr).toFixed(2)}×ATR abaixo`;
+      putZoneHits.push(`Volume POC Sessão (Defesa Vendedora)`);
     }
   }
 

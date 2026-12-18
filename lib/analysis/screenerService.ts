@@ -427,7 +427,7 @@ async function scanSingleAsset(
   } = {}
 ): Promise<{ item: ScreenerAssetItem; candles: Candle[] } | null> {
   const isCronMode = Boolean(options.cronMode);
-  const candleLimit = isCronMode ? 220 : 280;
+  const candleLimit = isCronMode ? 450 : 500;
   const fetched = await fetchRealCandlesForAsset(asset, timeframe, candleLimit);
   if (!fetched || fetched.candles.length < 25) return null;
 
@@ -631,7 +631,7 @@ async function scanSingleAsset(
       m5Context = { trend: cachedM5.trend, zones: cachedM5.zones };
     } else if (candidateDir !== "AGUARDAR") {
       try {
-        const m5Fetched = await fetchRealCandlesForAsset(asset, "M5", 180);
+        const m5Fetched = await fetchRealCandlesForAsset(asset, "M5", 320);
         if (m5Fetched && m5Fetched.candles.length >= 25) {
           const m5Sorted = sortCandles(m5Fetched.candles);
           const m5Closed = m5Sorted.length >= 26 ? m5Sorted.slice(0, -1) : m5Sorted;
@@ -666,7 +666,7 @@ async function scanSingleAsset(
       realMacroTrend = cachedHtf.trend;
     } else {
       try {
-        const htfFetched = await fetchRealCandlesForAsset(asset, macroTf, macroTf === "M15" ? 180 : 90);
+        const htfFetched = await fetchRealCandlesForAsset(asset, macroTf, macroTf === "M15" ? 320 : 150);
         if (htfFetched && htfFetched.candles.length >= 25) {
           const htfSorted = sortCandles(htfFetched.candles);
           const htfClosed = htfSorted.length >= 26 ? htfSorted.slice(0, -1) : htfSorted;

@@ -260,7 +260,7 @@ export const DEFAULT_PATTERN_GROUPS_CONFIG: PatternGroupsConfig = {
   enabledGroups: [
     "CONFLUENCE_SNIPER",
     "RSI_BOLLINGER",
-    "SMC_STRUCTURE",
+    "TREND_PULLBACK_PRO",
     "INSTITUTIONAL_DEFENSE",
   ],
   customGroups: [],
@@ -477,7 +477,7 @@ function evaluateFiboPocGroup(
   const tc = mom.triggerCandle;
   const chop = base.marketRegime.choppinessIndex;
   const adx = base.marketRegime.adx;
-  const maxChop = isCrypto ? 45 : 48;
+  const maxChop = isCrypto ? 50 : 54;
 
   if (
     chop >= maxChop ||
@@ -508,8 +508,8 @@ function evaluateFiboPocGroup(
     lv?.poc &&
       lv?.fiboGoldenMin &&
       lv?.fiboGoldenMax &&
-      lv.poc >= lv.fiboGoldenMin - safeAtr * 0.65 &&
-      lv.poc <= lv.fiboGoldenMax + safeAtr * 0.65
+      lv.poc >= lv.fiboGoldenMin - safeAtr * 0.85 &&
+      lv.poc <= lv.fiboGoldenMax + safeAtr * 0.85
   );
   const emaAlign = base.marketRegime.emaAlignment;
 
@@ -519,7 +519,7 @@ function evaluateFiboPocGroup(
     callHasFibo &&
     callHasVpvr &&
     zones.triggerCandleQuality === "STRONG_REJECTION_CALL" &&
-    mom.rsi <= 40 &&
+    mom.rsi <= 46 &&
     !zones.callWallObstacle &&
     !mom.isOverextendedUp;
 
@@ -529,7 +529,7 @@ function evaluateFiboPocGroup(
     putHasFibo &&
     putHasVpvr &&
     zones.triggerCandleQuality === "STRONG_REJECTION_PUT" &&
-    mom.rsi >= 60 &&
+    mom.rsi >= 54 &&
     !zones.putWallObstacle &&
     !mom.isOverextendedDown;
 
@@ -615,8 +615,8 @@ function evaluateRsiBollingerGroup(
     return null;
   }
 
-  // Calibrado em candles reais: CHOP limpo + rejeição estrita na banda + RSI extremo
-  if (isCrypto && chop >= 46) {
+  // Calibrado em candles reais: CHOP limpo (<48 Cripto / <52 Forex) + rejeição estrita na banda + RSI extremo
+  if (isCrypto && chop >= 48) {
     return null;
   }
   if (!isCrypto && chop >= 52) {
@@ -718,20 +718,34 @@ function evaluateSmcStructureGroup(
     return null;
   }
 
-  // Calibrado em candles reais (60,0% WR): apenas Liquidity Sweep + Rejeição Forte (sem perseguir BOS)
+  // Calibrado em candles reais: Liquidity Sweep de pivô estrutural + Rejeição Forte + ao menos 1 confirmação institucional/extremo
   const bullSweep = edge.liquiditySweep.type === "BULLISH_SWEEP";
   const bearSweep = edge.liquiditySweep.type === "BEARISH_SWEEP";
   const bullAbsorb = edge.volumeAbsorption.type === "BULLISH_ABSORPTION";
   const bearAbsorb = edge.volumeAbsorption.type === "BEARISH_ABSORPTION";
+  const callConfluenceOk =
+    zones.callClusterStrength >= 1 ||
+    bullAbsorb ||
+    base.momentum.rsi <= 42 ||
+    base.momentum.divergence === "REGULAR_BULLISH" ||
+    edge.bollinger.signal === "LOWER_BAND_REJECTION";
+  const putConfluenceOk =
+    zones.putClusterStrength >= 1 ||
+    bearAbsorb ||
+    base.momentum.rsi >= 58 ||
+    base.momentum.divergence === "REGULAR_BEARISH" ||
+    edge.bollinger.signal === "UPPER_BAND_REJECTION";
 
   const callValid =
     bullSweep &&
+    callConfluenceOk &&
     zones.triggerCandleQuality === "STRONG_REJECTION_CALL" &&
     !zones.callWallObstacle &&
     !base.momentum.isOverextendedUp;
 
   const putValid =
     bearSweep &&
+    putConfluenceOk &&
     zones.triggerCandleQuality === "STRONG_REJECTION_PUT" &&
     !zones.putWallObstacle &&
     !base.momentum.isOverextendedDown;
@@ -810,10 +824,11 @@ function evaluateTrendPullbackProGroup(
   const mom = base.momentum;
   const zones = base.institutionalZones;
   const tc = mom.triggerCandle;
-  const maxChop = isCrypto ? 44 : 46;
+  const maxChop = isCrypto ? 48 : 50;
 
   if (
     reg.adx < 20 ||
+    reg.adx > 38 ||
     reg.choppinessIndex >= maxChop ||
     tc.isClimaxBar ||
     zones.triggerCandleQuality === "OVEREXTENDED"
@@ -822,33 +837,31 @@ function evaluateTrendPullbackProGroup(
   }
 
   const callFiboOrZone =
-    zones.callZoneHits.some((h) => /Fibo|Fib|DonForex|Admiral|POC/i.test(h)) ||
-    mom.vwapTouchRejection === "BULLISH_REJECTION";
+    zones.callClusterStrength >= 1 ||
+    mom.vwapTouchRejection === "BULLISH_REJECTION" ||
+    Math.abs(mom.distanceFromEma21Atr) <= 0.7;
   const putFiboOrZone =
-    zones.putZoneHits.some((h) => /Fibo|Fib|DonForex|Admiral|POC/i.test(h)) ||
-    mom.vwapTouchRejection === "BEARISH_REJECTION";
+    zones.putClusterStrength >= 1 ||
+    mom.vwapTouchRejection === "BEARISH_REJECTION" ||
+    Math.abs(mom.distanceFromEma21Atr) <= 0.7;
 
   const callDirOk =
-    base.trend.direction === "ALTA" &&
-    (reg.emaAlignment === "BULLISH" || reg.ema200Trend === "ABOVE") &&
+    reg.emaAlignment === "BULLISH" &&
     !mom.isOverextendedUp &&
     !zones.callWallObstacle;
   const putDirOk =
-    base.trend.direction === "BAIXA" &&
-    (reg.emaAlignment === "BEARISH" || reg.ema200Trend === "BELOW") &&
+    reg.emaAlignment === "BEARISH" &&
     !mom.isOverextendedDown &&
     !zones.putWallObstacle;
 
   const callTriggerOk =
-    mom.rsi50Pullback === "BULLISH_RESUME" &&
-    reg.adx >= 22 &&
-    reg.adx <= 36 &&
-    tc.upperWickRatio < 0.25;
+    tc.upperWickRatio < 0.3 &&
+    (mom.rsi50Pullback === "BULLISH_RESUME" ||
+      (tc.direction === "ALTA" && mom.rsi >= 45 && mom.rsi <= 62));
   const putTriggerOk =
-    mom.rsi50Pullback === "BEARISH_RESUME" &&
-    reg.adx >= 22 &&
-    reg.adx <= 36 &&
-    tc.lowerWickRatio < 0.25;
+    tc.lowerWickRatio < 0.3 &&
+    (mom.rsi50Pullback === "BEARISH_RESUME" ||
+      (tc.direction === "BAIXA" && mom.rsi >= 38 && mom.rsi <= 55));
 
   if (callDirOk && callFiboOrZone && callTriggerOk && !putDirOk) {
     const adxBonus = reg.adx >= 25 ? 4 : 2;
@@ -1040,7 +1053,7 @@ function evaluateSqueezeBreakoutGroup(
   const reg = base.marketRegime;
   const mom = base.momentum;
   const zones = base.institutionalZones;
-  const maxChop = isCrypto ? 48 : 52;
+  const maxChop = isCrypto ? 55 : 58;
 
   if (reg.choppinessIndex >= maxChop || zones.triggerCandleQuality === "OVEREXTENDED") {
     return null;

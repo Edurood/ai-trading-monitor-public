@@ -43,7 +43,8 @@ const FIB_RATIOS = [
 
 export function calculateFibonacci(
   candles: Candle[],
-  snapshotIndex?: number
+  snapshotIndex?: number,
+  options?: { atr?: number }
 ): FibonacciAnalysis {
   const emptyResult: FibonacciAnalysis = {
     type: "NEUTRO",
@@ -67,85 +68,206 @@ export function calculateFibonacci(
   const analysisSlice = candles.slice(0, maxIdx + 1);
   if (analysisSlice.length < 15) return emptyResult;
 
-  // Analisa o histórico amplo (até todo o gráfico disponível, ex: 100 a 500 candles)
-  // para encontrar os pontos estruturais verdadeiros de Price Action (Pivôs Estruturais)
+  // Janela de até 300 candles para detectar pernadas reais por ZigZag filtrado pelo ATR (sem arrastar box fixo a cada barra)
   const totalLength = analysisSlice.length;
-  const lookbackWindow = Math.min(totalLength, 500);
+  const lookbackWindow = Math.min(totalLength, 300);
   const offset = totalLength - lookbackWindow;
   const chartSlice = analysisSlice.slice(offset);
 
-  // Algoritmo de Detecção de Pivôs Estruturais (Major Swings) de Price Action
-  // Raio adaptativo baseado na quantidade de velas para evitar ruído local
-  const pivotRadius = lookbackWindow > 120 ? 5 : lookbackWindow > 50 ? 3 : 2;
-  const candidateHighs: { index: number; price: number; datetime: string }[] = [];
-  const candidateLows: { index: number; price: number; datetime: string }[] = [];
+  const highs = chartSlice.map((c) => Number(c.high));
+  const lows = chartSlice.map((c) => Number(c.low));
+  const closes = chartSlice.map((c) => Number(c.close));
 
-  for (let i = pivotRadius; i < chartSlice.length - pivotRadius; i++) {
-    const currentHigh = Number(chartSlice[i].high);
-    const currentLow = Number(chartSlice[i].low);
+  // ATR(14) local para filtrar micro-ruído no ZigZag
+  let atr = options?.atr && Number.isFinite(options.atr) && options.atr > 0 ? options.atr : 0;
+  if (atr <= 0) {
+    const p = Math.min(14, chartSlice.length - 1);
+    let trSum = 0;
+    for (let i = chartSlice.length - p; i < chartSlice.length; i++) {
+      const prevC = i > 0 ? closes[i - 1] : closes[i];
+      trSum += Math.max(
+        highs[i] - lows[i],
+        Math.abs(highs[i] - prevC),
+        Math.abs(lows[i] - prevC)
+      );
+    }
+    atr = p > 0 ? trSum / p : Math.max(1e-6, closes[closes.length - 1] * 0.0008);
+  }
 
-    let isHigh = true;
-    let isLow = true;
+  const zigzagThreshold = Math.max(atr * 2.0, closes[closes.length - 1] * 0.0004);
+  type ZPivot = { index: number; price: number; datetime: string; kind: "HIGH" | "LOW" };
+  const zzPivots: ZPivot[] = [];
 
-    for (let r = 1; r <= pivotRadius; r++) {
-      if (Number(chartSlice[i - r].high) > currentHigh || Number(chartSlice[i + r].high) > currentHigh) {
-        isHigh = false;
+  let dir: 1 | -1 | 0 = 0;
+  let extHighIdx = 0;
+  let extHigh = highs[0];
+  let extLowIdx = 0;
+  let extLow = lows[0];
+
+  for (let i = 1; i < chartSlice.length; i++) {
+    const h = highs[i];
+    const l = lows[i];
+    if (!Number.isFinite(h) || !Number.isFinite(l)) continue;
+
+    if (dir === 0) {
+      if (h > extHigh) {
+        extHigh = h;
+        extHighIdx = i;
       }
-      if (Number(chartSlice[i - r].low) < currentLow || Number(chartSlice[i + r].low) < currentLow) {
-        isLow = false;
+      if (l < extLow) {
+        extLow = l;
+        extLowIdx = i;
       }
+      if (extHigh - extLow >= zigzagThreshold) {
+        if (extHighIdx > extLowIdx) {
+          zzPivots.push({
+            index: offset + extLowIdx,
+            price: extLow,
+            datetime: chartSlice[extLowIdx]?.datetime || "",
+            kind: "LOW",
+          });
+          dir = 1;
+        } else {
+          zzPivots.push({
+            index: offset + extHighIdx,
+            price: extHigh,
+            datetime: chartSlice[extHighIdx]?.datetime || "",
+            kind: "HIGH",
+          });
+          dir = -1;
+        }
+      }
+      continue;
     }
 
-    const globalIdx = offset + i;
-    if (isHigh && Number.isFinite(currentHigh)) {
-      candidateHighs.push({
-        index: globalIdx,
-        price: currentHigh,
-        datetime: chartSlice[i].datetime || "",
-      });
-    }
-    if (isLow && Number.isFinite(currentLow)) {
-      candidateLows.push({
-        index: globalIdx,
-        price: currentLow,
-        datetime: chartSlice[i].datetime || "",
-      });
+    if (dir === 1) {
+      if (h >= extHigh) {
+        extHigh = h;
+        extHighIdx = i;
+      } else if (extHigh - l >= zigzagThreshold && i - extHighIdx >= 2) {
+        zzPivots.push({
+          index: offset + extHighIdx,
+          price: extHigh,
+          datetime: chartSlice[extHighIdx]?.datetime || "",
+          kind: "HIGH",
+        });
+        dir = -1;
+        extLow = l;
+        extLowIdx = i;
+      }
+    } else {
+      if (l <= extLow) {
+        extLow = l;
+        extLowIdx = i;
+      } else if (h - extLow >= zigzagThreshold && i - extLowIdx >= 2) {
+        zzPivots.push({
+          index: offset + extLowIdx,
+          price: extLow,
+          datetime: chartSlice[extLowIdx]?.datetime || "",
+          kind: "LOW",
+        });
+        dir = 1;
+        extHigh = h;
+        extHighIdx = i;
+      }
     }
   }
 
-  // Se não encontrou pivôs suficientes com raio estrito, busca pelo maior topo e menor fundo do histórico
+  // Inclui a perna impulsiva mais recente em desenvolvimento se ela já formou extremo >= 2.5x ATR e iniciou recuo mensurável
+  const lastClose = closes[closes.length - 1];
+  const candidateLegs: Array<{ p1: ZPivot; p2: ZPivot }> = [];
+  if (zzPivots.length >= 1) {
+    const lastConfirmed = zzPivots[zzPivots.length - 1];
+    if (lastConfirmed.kind === "LOW" && dir === 1) {
+      const span = extHigh - lastConfirmed.price;
+      const retrace = extHigh - lastClose;
+      if (span >= atr * 2.5 && offset + extHighIdx - lastConfirmed.index >= 4 && retrace >= span * 0.22) {
+        candidateLegs.push({
+          p1: lastConfirmed,
+          p2: {
+            index: offset + extHighIdx,
+            price: extHigh,
+            datetime: chartSlice[extHighIdx]?.datetime || "",
+            kind: "HIGH",
+          },
+        });
+      }
+    } else if (lastConfirmed.kind === "HIGH" && dir === -1) {
+      const span = lastConfirmed.price - extLow;
+      const retrace = lastClose - extLow;
+      if (span >= atr * 2.5 && offset + extLowIdx - lastConfirmed.index >= 4 && retrace >= span * 0.22) {
+        candidateLegs.push({
+          p1: lastConfirmed,
+          p2: {
+            index: offset + extLowIdx,
+            price: extLow,
+            datetime: chartSlice[extLowIdx]?.datetime || "",
+            kind: "LOW",
+          },
+        });
+      }
+    }
+  }
+
+  // Percorre os pares consecutivos de ZigZag do mais recente para o anterior buscando pernada estrutural ainda não invalidada
+  for (let idx = zzPivots.length - 1; idx >= 1; idx--) {
+    candidateLegs.push({ p1: zzPivots[idx - 1], p2: zzPivots[idx] });
+  }
+
+  let selectedLeg: { p1: ZPivot; p2: ZPivot } | null = null;
+  for (const leg of candidateLegs) {
+    const legSpan = Math.abs(leg.p2.price - leg.p1.price);
+    const legBars = Math.abs(leg.p2.index - leg.p1.index);
+    if (legSpan < atr * 2.5 || legBars < 4) continue;
+    // Garante que a origem (100%) não foi rompida com convicção e que o preço não escapou > 1.2x ATR além de 0%
+    if (leg.p1.kind === "LOW") {
+      if (lastClose >= leg.p1.price - atr * 0.35 && lastClose <= leg.p2.price + atr * 0.65) {
+        selectedLeg = leg;
+        break;
+      }
+    } else {
+      if (lastClose <= leg.p1.price + atr * 0.35 && lastClose >= leg.p2.price - atr * 0.65) {
+        selectedLeg = leg;
+        break;
+      }
+    }
+  }
+
+  // Fallback seguro caso não exista perna recente limpa no ZigZag: busca maior pernada válida nos últimos pivôs ou extremos
   let maxPrice = -Infinity;
   let maxIdxLocal = 0;
   let minPrice = Infinity;
   let minIdxLocal = 0;
-
   for (let i = 0; i < chartSlice.length; i++) {
-    const h = Number(chartSlice[i].high);
-    const l = Number(chartSlice[i].low);
-    if (Number.isFinite(h) && h > maxPrice) {
-      maxPrice = h;
+    if (Number.isFinite(highs[i]) && highs[i] > maxPrice) {
+      maxPrice = highs[i];
       maxIdxLocal = i;
     }
-    if (Number.isFinite(l) && l < minPrice) {
-      minPrice = l;
+    if (Number.isFinite(lows[i]) && lows[i] < minPrice) {
+      minPrice = lows[i];
       minIdxLocal = i;
     }
   }
 
-  // Prioriza o Topo Estrutural Mais Relevante e o Fundo Estrutural Mais Relevante
-  let bestHigh = candidateHighs.length > 0 
-    ? candidateHighs.reduce((prev, curr) => curr.price > prev.price ? curr : prev, candidateHighs[0])
+  const bestHigh = selectedLeg
+    ? selectedLeg.p1.kind === "HIGH"
+      ? selectedLeg.p1
+      : selectedLeg.p2
+    : candidateLegs[0]
+    ? candidateLegs[0].p1.kind === "HIGH"
+      ? candidateLegs[0].p1
+      : candidateLegs[0].p2
     : { index: offset + maxIdxLocal, price: maxPrice, datetime: chartSlice[maxIdxLocal]?.datetime || "" };
 
-  let bestLow = candidateLows.length > 0
-    ? candidateLows.reduce((prev, curr) => curr.price < prev.price ? curr : prev, candidateLows[0])
+  const bestLow = selectedLeg
+    ? selectedLeg.p1.kind === "LOW"
+      ? selectedLeg.p1
+      : selectedLeg.p2
+    : candidateLegs[0]
+    ? candidateLegs[0].p1.kind === "LOW"
+      ? candidateLegs[0].p1
+      : candidateLegs[0].p2
     : { index: offset + minIdxLocal, price: minPrice, datetime: chartSlice[minIdxLocal]?.datetime || "" };
-
-  // Garante que o topo e o fundo representem o movimento dominante com amplitude real
-  if (bestHigh.price === bestLow.price || Math.abs(bestHigh.index - bestLow.index) < 5) {
-    bestHigh = { index: offset + maxIdxLocal, price: maxPrice, datetime: chartSlice[maxIdxLocal]?.datetime || "" };
-    bestLow = { index: offset + minIdxLocal, price: minPrice, datetime: chartSlice[minIdxLocal]?.datetime || "" };
-  }
 
   const swingHigh = bestHigh;
   const swingLow = bestLow;
@@ -202,19 +324,19 @@ export function calculateFibonacci(
     }
   }
 
-  // Rejeição / pavio no nível
+  // Rejeição / pavio no nível com tolerância normalizada pelo ATR real
   let rejectionDetected = false;
   let direction: "COMPRA" | "VENDA" | "NEUTRO" = "NEUTRO";
   let confluenceScore = 0;
 
-  const tolerance = span * 0.04; // 4% do range do swing
+  const tolerance = Math.min(span * 0.05, Math.max(atr * 0.38, span * 0.02));
   if (isUpTrend) {
     // Em tendência de alta, retração na zona áurea gera oportunidade de COMPRA
     if (currentLow <= goldenMax + tolerance && currentClose >= goldenMin - tolerance) {
       // Pavio inferior expressivo indica rejeição compradora
       const lowerWick = Math.min(currentClose, Number(currentCandle.open)) - currentLow;
       const body = Math.abs(currentClose - Number(currentCandle.open));
-      if (lowerWick > body * 0.8 || isPriceInGoldenPocket) {
+      if (lowerWick > body * 0.7 || isPriceInGoldenPocket) {
         rejectionDetected = true;
         direction = "COMPRA";
         confluenceScore = isPriceInGoldenPocket ? 85 : 70;
@@ -225,7 +347,7 @@ export function calculateFibonacci(
     if (currentHigh >= goldenMin - tolerance && currentClose <= goldenMax + tolerance) {
       const upperWick = currentHigh - Math.max(currentClose, Number(currentCandle.open));
       const body = Math.abs(currentClose - Number(currentCandle.open));
-      if (upperWick > body * 0.8 || isPriceInGoldenPocket) {
+      if (upperWick > body * 0.7 || isPriceInGoldenPocket) {
         rejectionDetected = true;
         direction = "VENDA";
         confluenceScore = isPriceInGoldenPocket ? 85 : 70;
@@ -270,7 +392,8 @@ export function calculateFibonacci(
     Math.max(1, chartSlice.length);
   const swingBars = Math.max(1, Math.abs(swingHigh.index - swingLow.index));
   const isValidSwing =
-    avgBarRange <= 0 || (span >= avgBarRange * 3.0 && swingBars >= 6);
+    selectedLeg !== null &&
+    (avgBarRange <= 0 || (span >= Math.max(atr * 2.5, avgBarRange * 3.0) && swingBars >= 4));
 
   return {
     type,

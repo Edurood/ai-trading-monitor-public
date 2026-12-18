@@ -216,6 +216,10 @@ export function computeBaseMarketAnalysis(
   const headroom: SignalHeadroomContext = {
     supportAtr,
     resistanceAtr,
+    supportStrong:
+      (supportResistance.support?.touches ?? 0) >= 3 || Boolean(supportResistance.support?.isMacro),
+    resistanceStrong:
+      (supportResistance.resistance?.touches ?? 0) >= 3 || Boolean(supportResistance.resistance?.isMacro),
     currentPrice: Number.isFinite(currentPrice) ? currentPrice : null,
     atr: effectiveAtr,
   };

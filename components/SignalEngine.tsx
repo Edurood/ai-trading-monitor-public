@@ -24,6 +24,8 @@ import { HIGH_NOISE_CRYPTO_ASSETS, isCryptoAsset } from "@/lib/analysis/cronQual
 export interface SignalHeadroomContext {
   supportAtr: number | null;
   resistanceAtr: number | null;
+  supportStrong?: boolean;
+  resistanceStrong?: boolean;
   currentPrice: number | null;
   atr: number;
 }

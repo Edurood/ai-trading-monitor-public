@@ -173,7 +173,7 @@ describe("patternGroups — Grupos de Indicadores Simultâneos", () => {
     expect(DEFAULT_PATTERN_GROUPS_CONFIG.enabledGroups).toEqual([
       "CONFLUENCE_SNIPER",
       "RSI_BOLLINGER",
-      "SMC_STRUCTURE",
+      "TREND_PULLBACK_PRO",
       "INSTITUTIONAL_DEFENSE",
     ]);
 

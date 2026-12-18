@@ -343,7 +343,7 @@ export function evaluateMasterConsensus(input: MasterFilterInput): MasterConsens
   toolVotes.push(admiralVote);
 
   // C. Voto Fibonacci Retracement (Peso: 20) — considera apenas razões reais de retração (23.6% a 78.6%)
-  const effectiveFibonacci = fibonacci ?? (candles.length >= 15 ? calculateFibonacci(candles) : undefined);
+  const effectiveFibonacci = fibonacci ?? (candles.length >= 15 ? calculateFibonacci(candles, undefined, { atr }) : undefined);
 
   let fiboVote: ToolVote = {
     tool: "FIBONACCI_RETRACEMENT",
@@ -592,8 +592,8 @@ export function evaluateMasterConsensus(input: MasterFilterInput): MasterConsens
       ? "PUT"
       : "NEUTRO";
 
-  // REGRA DE VETO 1: Conflito Direto com Médias Móveis EMA 9/21 (adaptado ao regime: em range puro ADX < 18 permite reversão na borda)
-  const enforceStrictEmaVeto = !marketRegime || marketRegime.adx >= 18;
+  // REGRA DE VETO 1: Conflito Direto com Médias Móveis EMA 9/21 (só veta contra EMA9/21 em regime real de TENDÊNCIA ADX >= 25; em range/transição ADX < 25 reversões são esperadas)
+  const enforceStrictEmaVeto = Boolean(marketRegime && marketRegime.adx >= 25 && marketRegime.emaAlignment !== "MIXED");
   if (enforceStrictEmaVeto && preliminaryDirection === "CALL" && emaVote.direction === "PUT") {
     const reason = "VETO: Sinal de CALL anulado porque o preço opera abaixo das Médias Móveis EMA 9/21 em fluxo de baixa.";
     vetoReasons.push(reason);

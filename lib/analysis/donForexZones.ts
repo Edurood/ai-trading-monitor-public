@@ -303,6 +303,14 @@ export function calculateDonForexZones(
     const recentTouches = item.touches.filter((t) => n - 1 - t.candleIndex <= 45).length;
     const isExhausted = recentTouches >= 3;
 
+    const breakMargin = Math.max((item.priceMax - item.priceMin) * 0.35, avgRange * 0.3);
+    const isBroken =
+      type === "RESISTANCE"
+        ? currentPrice > item.priceMax + breakMargin
+        : type === "SUPPORT"
+        ? currentPrice < item.priceMin - breakMargin
+        : false;
+
     return {
       id: `donforex-srz-${idx}`,
       order: idx + 1,
@@ -316,7 +324,7 @@ export function calculateDonForexZones(
       isExhausted,
       touches: item.touches,
       distanceToNextPts,
-      isBroken: Math.abs(currentPrice - item.priceCenter) < (item.priceMax - item.priceMin) * 0.4,
+      isBroken,
     };
   });
 

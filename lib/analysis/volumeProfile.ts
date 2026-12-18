@@ -164,12 +164,13 @@ export function calculateVolumeProfile(
     const candleSpan = Math.max(0.00001, high - low);
     const isBull = close >= open;
 
-    // Volume do candle: usa campo volume se disponível ou sintético por volatilidade
+    // Volume do candle: usa volume real quando disponível (Crypto/Exchange);
+    // em Forex (sem volume centralizado), aplica TPO (Time-Price Opportunity = peso uniforme por tempo/candle).
     const rawVol = (c as unknown as { volume?: number | string }).volume;
     const candleVol =
       rawVol !== undefined && Number(rawVol) > 0
         ? Number(rawVol)
-        : Math.max(10, Math.round((candleSpan / (minPrice * 0.0001)) * 50 + 20));
+        : 100;
 
     grandTotalVolume += candleVol;
 

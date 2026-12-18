@@ -415,11 +415,14 @@ export function analyzeMomentum(
     if (rawObvDiv === "REGULAR_BULLISH") obvDivergence = "BULLISH";
     else if (rawObvDiv === "REGULAR_BEARISH") obvDivergence = "BEARISH";
 
-    // VWAP da sessão atual (mesmo dia UTC do último candle ou últimos 60 candles)
+    // VWAP da sessão atual completa (desde 00:00 UTC do dia atual, sem truncamento arbitrário de 60 velas)
     const lastDatePrefix = (candles[n - 1].datetime || "").slice(0, 10);
     let cumPV = 0;
     let cumV = 0;
-    const vwapStart = Math.max(0, n - 60);
+    const vwapStart =
+      lastDatePrefix && /^\d{4}-\d{2}-\d{2}$/.test(lastDatePrefix)
+        ? Math.max(0, candles.findIndex((cd) => (cd.datetime || "").startsWith(lastDatePrefix)))
+        : 0;
     for (let i = vwapStart; i < n; i++) {
       if (lastDatePrefix && candles[i].datetime && !candles[i].datetime.startsWith(lastDatePrefix)) {
         continue;

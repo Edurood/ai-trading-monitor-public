@@ -179,17 +179,42 @@ export function analyzeInstitutionalEdge(
     bbSignal = "OUTSIDE_LOWER";
   }
 
-  // 2) LIQUIDITY SWEEP / STOP HUNT (Varredura de topo/fundo dos últimos 18 candles com retorno para dentro)
-  const lookbackStart = Math.max(0, n - 21);
-  const lookbackEnd = n - 2; // exclui os últimos 2 candles para testar rompimento sobre pivôs reais anteriores
+  // 2) LIQUIDITY SWEEP / STOP HUNT (Varredura de pivô estrutural confirmado — 2 velas de cada lado, entre 3 e 60 barras atrás)
+  const lookbackStart = Math.max(2, n - 62);
+  const lookbackEnd = n - 4;
   let swingHigh = -Infinity;
   let swingLow = Infinity;
+  let nearestSwingHigh = -Infinity;
+  let nearestSwingLow = Infinity;
   for (let i = lookbackStart; i < lookbackEnd; i++) {
     const ch = Number(candles[i].high);
     const cl = Number(candles[i].low);
-    if (ch > swingHigh) swingHigh = ch;
-    if (cl < swingLow) swingLow = cl;
+    const isPivotHigh =
+      ch >= Number(candles[i - 1].high) &&
+      ch >= Number(candles[i - 2].high) &&
+      ch >= Number(candles[i + 1].high) &&
+      ch >= Number(candles[i + 2].high);
+    const isPivotLow =
+      cl <= Number(candles[i - 1].low) &&
+      cl <= Number(candles[i - 2].low) &&
+      cl <= Number(candles[i + 1].low) &&
+      cl <= Number(candles[i + 2].low);
+    if (isPivotHigh) {
+      if (ch > swingHigh) swingHigh = ch;
+      if (low < ch && ch > nearestSwingHigh) nearestSwingHigh = ch;
+      if (high > ch - safeAtr * 0.2) nearestSwingHigh = Math.max(nearestSwingHigh, ch);
+    }
+    if (isPivotLow) {
+      if (cl < swingLow) swingLow = cl;
+      if (low < cl + safeAtr * 0.2) {
+        if (!Number.isFinite(nearestSwingLow) || nearestSwingLow === Infinity || cl < nearestSwingLow) {
+          nearestSwingLow = cl;
+        }
+      }
+    }
   }
+  const targetSweepHigh = swingHigh;
+  const targetSweepLow = swingLow;
 
   let sweepType: LiquiditySweepType = "NONE";
   let sweptLevel: number | null = null;
@@ -198,29 +223,31 @@ export function analyzeInstitutionalEdge(
   const minPenetration = safeAtr * 0.08;
   const maxPenetration = safeAtr * 1.4;
 
-  // Varredura de Fundo (Bullish Sweep): pavio furou swingLow, mas fechou de volta ACIMA de swingLow
+  // Varredura de Fundo (Bullish Sweep): pavio furou pivô estrutural de fundo, mas fechou de volta ACIMA
   if (
-    Number.isFinite(swingLow) &&
-    low < swingLow - minPenetration &&
-    swingLow - low <= maxPenetration &&
-    close > swingLow &&
-    lowerWick / range >= 0.32
+    Number.isFinite(targetSweepLow) &&
+    targetSweepLow < Infinity &&
+    low < targetSweepLow - minPenetration &&
+    targetSweepLow - low <= maxPenetration &&
+    close > targetSweepLow &&
+    lowerWick / range >= 0.35
   ) {
     sweepType = "BULLISH_SWEEP";
-    sweptLevel = swingLow;
-    sweepDesc = `Liquidity Sweep de Fundo (varreu liquidez abaixo de ${swingLow.toFixed(close < 1 ? 5 : 2)} e fechou acima)`;
+    sweptLevel = targetSweepLow;
+    sweepDesc = `Liquidity Sweep de Fundo estrutural (varreu ${targetSweepLow.toFixed(close < 1 ? 5 : 2)} e fechou acima)`;
   }
-  // Varredura de Topo (Bearish Sweep): pavio furou swingHigh, mas fechou de volta ABAIXO de swingHigh
+  // Varredura de Topo (Bearish Sweep): pavio furou pivô estrutural de topo, mas fechou de volta ABAIXO
   else if (
-    Number.isFinite(swingHigh) &&
-    high > swingHigh + minPenetration &&
-    high - swingHigh <= maxPenetration &&
-    close < swingHigh &&
-    upperWick / range >= 0.32
+    Number.isFinite(targetSweepHigh) &&
+    targetSweepHigh > -Infinity &&
+    high > targetSweepHigh + minPenetration &&
+    high - targetSweepHigh <= maxPenetration &&
+    close < targetSweepHigh &&
+    upperWick / range >= 0.35
   ) {
     sweepType = "BEARISH_SWEEP";
-    sweptLevel = swingHigh;
-    sweepDesc = `Liquidity Sweep de Topo (varreu liquidez acima de ${swingHigh.toFixed(close < 1 ? 5 : 2)} e fechou abaixo)`;
+    sweptLevel = targetSweepHigh;
+    sweepDesc = `Liquidity Sweep de Topo estrutural (varreu ${targetSweepHigh.toFixed(close < 1 ? 5 : 2)} e fechou abaixo)`;
   }
 
   // 3) ABSORÇÃO REAL DE VOLUME (Volume >= 1.6× média dos últimos 20 candles + pavio real de defesa)
@@ -249,11 +276,16 @@ export function analyzeInstitutionalEdge(
     }
   }
 
-  // 4) NÍVEIS DE SESSÃO (Máxima e Mínima do range amplo disponível — até 120 candles)
-  const sessionSlice = candles.slice(-120, -1);
+  // 4) NÍVEIS DE SESSÃO (Máxima e Mínima do dia UTC atual quando disponível, ou últimas 288 barras)
+  const currentDayPrefix = (last.datetime || "").slice(0, 10);
+  const sameDaySlice =
+    currentDayPrefix && /^\d{4}-\d{2}-\d{2}$/.test(currentDayPrefix)
+      ? candles.slice(0, -1).filter((c) => (c.datetime || "").startsWith(currentDayPrefix))
+      : [];
+  const sessionSlice = sameDaySlice.length >= 16 ? sameDaySlice : candles.slice(-288, -1);
   let sessionHigh: number | null = null;
   let sessionLow: number | null = null;
-  if (sessionSlice.length >= 20) {
+  if (sessionSlice.length >= 16) {
     let sh = -Infinity;
     let sl = Infinity;
     for (const c of sessionSlice) {
@@ -287,7 +319,7 @@ export function analyzeInstitutionalEdge(
     close > sessionLow &&
     close - sessionLow < safeAtr * 0.5;
 
-  // 5) PIVOT POINTS CLÁSSICOS (P, R1, R2, S1, S2) sobre o bloco anterior disponível
+  // 5) PIVOT POINTS CLÁSSICOS ESTÁTICOS (Dia UTC anterior completo, ou bloco H4 anterior fechado)
   let pivotPoints: InstitutionalEdgeAnalysis["pivotPoints"] = {
     pivot: null,
     r1: null,
@@ -297,7 +329,38 @@ export function analyzeInstitutionalEdge(
     callDefense: false,
     putDefense: false,
   };
-  const pivotWindow = candles.slice(-60, -12);
+  let pivotWindow: Candle[] = [];
+  if (currentDayPrefix && /^\d{4}-\d{2}-\d{2}$/.test(currentDayPrefix)) {
+    let prevDayPrefix: string | null = null;
+    for (let i = n - 2; i >= 0; i--) {
+      const day = (candles[i].datetime || "").slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(day) && day < currentDayPrefix) {
+        prevDayPrefix = day;
+        break;
+      }
+    }
+    if (prevDayPrefix) {
+      const prevDayBars = candles.filter((c) => (c.datetime || "").startsWith(prevDayPrefix!));
+      if (prevDayBars.length >= 8) pivotWindow = prevDayBars;
+    }
+  }
+  if (pivotWindow.length < 8) {
+    // Fallback estático por bloco H4 fechado anterior
+    const parseSec = (dt?: string) => {
+      if (!dt) return NaN;
+      const iso = dt.includes("T") ? dt : dt.replace(" ", "T") + "Z";
+      return Math.floor(Date.parse(iso) / 1000);
+    };
+    const lastSec = parseSec(last.datetime);
+    if (Number.isFinite(lastSec)) {
+      const curH4 = Math.floor(lastSec / 14400);
+      const prevH4Bars = candles.filter((c) => Math.floor(parseSec(c.datetime) / 14400) === curH4 - 1);
+      if (prevH4Bars.length >= 8) pivotWindow = prevH4Bars;
+    }
+  }
+  if (pivotWindow.length < 8 && candles.length >= 60) {
+    pivotWindow = candles.slice(-60, -12);
+  }
   if (pivotWindow.length >= 12) {
     let pHigh = -Infinity;
     let pLow = Infinity;
