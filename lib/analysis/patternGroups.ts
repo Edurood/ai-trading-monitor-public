@@ -260,7 +260,6 @@ export const DEFAULT_PATTERN_GROUPS_CONFIG: PatternGroupsConfig = {
   enabledGroups: [
     "CONFLUENCE_SNIPER",
     "RSI_BOLLINGER",
-    "TREND_PULLBACK_PRO",
     "INSTITUTIONAL_DEFENSE",
   ],
   customGroups: [],
@@ -615,11 +614,11 @@ function evaluateRsiBollingerGroup(
     return null;
   }
 
-  // Calibrado em candles reais: CHOP limpo (<48 Cripto / <52 Forex) + rejeição estrita na banda + RSI extremo
-  if (isCrypto && chop >= 48) {
+  // Calibrado em candles reais: CHOP limpo (<50 Cripto / <54 Forex) + rejeição estrita na banda + RSI extremo
+  if (isCrypto && chop >= 50) {
     return null;
   }
-  if (!isCrypto && chop >= 52) {
+  if (!isCrypto && chop >= 54) {
     return null;
   }
 
@@ -628,11 +627,11 @@ function evaluateRsiBollingerGroup(
   const bearishDiv =
     mom.divergence === "REGULAR_BEARISH" || mom.divergence === "HIDDEN_BEARISH";
 
-  const bbLowerHit = bb.signal === "LOWER_BAND_REJECTION" && tc.lowerWickRatio >= 0.3;
-  const bbUpperHit = bb.signal === "UPPER_BAND_REJECTION" && tc.upperWickRatio >= 0.3;
+  const bbLowerHit = bb.signal === "LOWER_BAND_REJECTION" && tc.lowerWickRatio >= 0.28;
+  const bbUpperHit = bb.signal === "UPPER_BAND_REJECTION" && tc.upperWickRatio >= 0.28;
 
-  const rsiOversoldOk = mom.rsi <= 32 || (mom.rsi <= 38 && bullishDiv);
-  const rsiOverboughtOk = mom.rsi >= 68 || (mom.rsi >= 62 && bearishDiv);
+  const rsiOversoldOk = mom.rsi <= 33 || (mom.rsi <= 38 && bullishDiv);
+  const rsiOverboughtOk = mom.rsi >= 67 || (mom.rsi >= 62 && bearishDiv);
 
   const counterStrongBear =
     adx >= 20 && base.marketRegime.emaAlignment === "BEARISH" && base.trend.direction === "BAIXA";
@@ -837,31 +836,33 @@ function evaluateTrendPullbackProGroup(
   }
 
   const callFiboOrZone =
-    zones.callClusterStrength >= 1 ||
-    mom.vwapTouchRejection === "BULLISH_REJECTION" ||
-    Math.abs(mom.distanceFromEma21Atr) <= 0.7;
+    zones.callZoneHits.some((h) => /Fibo|Fib|DonForex|Admiral|POC/i.test(h)) ||
+    mom.vwapTouchRejection === "BULLISH_REJECTION";
   const putFiboOrZone =
-    zones.putClusterStrength >= 1 ||
-    mom.vwapTouchRejection === "BEARISH_REJECTION" ||
-    Math.abs(mom.distanceFromEma21Atr) <= 0.7;
+    zones.putZoneHits.some((h) => /Fibo|Fib|DonForex|Admiral|POC/i.test(h)) ||
+    mom.vwapTouchRejection === "BEARISH_REJECTION";
 
   const callDirOk =
-    reg.emaAlignment === "BULLISH" &&
+    base.trend.direction === "ALTA" &&
+    (reg.emaAlignment === "BULLISH" || reg.ema200Trend === "ABOVE") &&
     !mom.isOverextendedUp &&
     !zones.callWallObstacle;
   const putDirOk =
-    reg.emaAlignment === "BEARISH" &&
+    base.trend.direction === "BAIXA" &&
+    (reg.emaAlignment === "BEARISH" || reg.ema200Trend === "BELOW") &&
     !mom.isOverextendedDown &&
     !zones.putWallObstacle;
 
   const callTriggerOk =
-    tc.upperWickRatio < 0.3 &&
-    (mom.rsi50Pullback === "BULLISH_RESUME" ||
-      (tc.direction === "ALTA" && mom.rsi >= 45 && mom.rsi <= 62));
+    mom.rsi50Pullback === "BULLISH_RESUME" &&
+    reg.adx >= 22 &&
+    reg.adx <= 36 &&
+    tc.upperWickRatio < 0.25;
   const putTriggerOk =
-    tc.lowerWickRatio < 0.3 &&
-    (mom.rsi50Pullback === "BEARISH_RESUME" ||
-      (tc.direction === "BAIXA" && mom.rsi >= 38 && mom.rsi <= 55));
+    mom.rsi50Pullback === "BEARISH_RESUME" &&
+    reg.adx >= 22 &&
+    reg.adx <= 36 &&
+    tc.lowerWickRatio < 0.25;
 
   if (callDirOk && callFiboOrZone && callTriggerOk && !putDirOk) {
     const adxBonus = reg.adx >= 25 ? 4 : 2;

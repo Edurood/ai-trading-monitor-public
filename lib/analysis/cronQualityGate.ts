@@ -97,8 +97,9 @@ export function evaluateCronSignalQuality(
   const moderateOrRange = isModerateOrRangeRegime(input.regimeLabel);
   const strongTrend = isStrongTrendRegime(input.regimeLabel);
 
-  // 1. Trava universal de mercado sujo/travado (CHOP >= 50 -> 40% WR real vs 70,3% abaixo de 50)
-  if (chop !== null && chop >= 50) {
+  // 1. Trava universal de mercado sujo/travado (CHOP >= 50 -> 40% WR real vs 70,3% abaixo de 50; RSI_BOLLINGER permite até < 54 em Forex)
+  const chopCeiling = input.patternGroupId === "RSI_BOLLINGER" ? 54 : 50;
+  if (chop !== null && chop >= chopCeiling) {
     return { allowed: false, reason: "chop_elevado_mercado_sujo", isCrypto: crypto };
   }
   if (input.pattern && /DOJI|INDECIS/i.test(input.pattern)) {
@@ -138,7 +139,8 @@ export function evaluateCronSignalQuality(
     if (crypto && tf === "M1") {
       return { allowed: false, reason: "cripto_m1_bloqueado_ruido", isCrypto: true };
     }
-    if (crypto && chop !== null && chop >= 46) {
+    const specializedCryptoChop = input.patternGroupId === "RSI_BOLLINGER" ? 50 : 46;
+    if (crypto && chop !== null && chop >= specializedCryptoChop) {
       return { allowed: false, reason: "cripto_chop_acima_45", isCrypto: true };
     }
     if (input.patternGroupId === "SMC_STRUCTURE") {
