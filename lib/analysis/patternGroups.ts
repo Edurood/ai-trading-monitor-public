@@ -942,6 +942,7 @@ function evaluateInstitutionalDefenseGroup(
     reg.adx < 19 ||
     reg.efficiencyRatio < 0.22 ||
     tc.rangeToAtr < 0.35 ||
+    tc.bodyRatio < 0.08 ||
     tc.isClimaxBar ||
     zones.triggerCandleQuality === "OVEREXTENDED"
   ) {

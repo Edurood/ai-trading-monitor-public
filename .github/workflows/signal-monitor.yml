@@ -1,13 +1,16 @@
 name: AI Trading Signal Monitor (Telegram + Supabase)
 
 on:
-  # Permite testar manualmente com 1 clique na aba Actions do GitHub
+  # Permite testar manualmente com 1 clique na aba Actions ou disparar por webhook externo (1 min)
   workflow_dispatch:
     inputs:
       dryRun:
         description: "Simular sem enviar Telegram (true/false)"
         required: false
         default: "false"
+
+  repository_dispatch:
+    types: [trigger-monitor]
 
   schedule:
     # Repositório público: minutos ILIMITADOS no GitHub Actions (roda 24/7 + aceita disparo pontual via cron-job.org).

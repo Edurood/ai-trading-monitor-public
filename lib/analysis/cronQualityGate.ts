@@ -173,15 +173,15 @@ export function evaluateCronSignalQuality(
     if (moderateOrRange) {
       return { allowed: false, reason: "cripto_exige_tendencia_forte", isCrypto: true };
     }
-    // Cripto exige ADX na zona ouro saudável (22 a 36), ou tendência forte alinhada à macro com CHOP limpo (até ADX 50)
+    // Cripto exige ADX na zona ouro saudável (22 a 36), ou tendência forte alinhada à macro com CHOP limpo (até ADX 42 com conf >= 86)
     const allowsStrongAlignedCrypto =
       adx !== null &&
       adx > 36 &&
-      adx <= 50 &&
+      adx <= 42 &&
       strongTrend &&
       chop !== null &&
       chop < 45 &&
-      input.confidence >= 82 &&
+      input.confidence >= 86 &&
       input.realMacroAligned === true;
     if (adx !== null && (adx < 22 || (adx > 36 && !allowsStrongAlignedCrypto))) {
       return { allowed: false, reason: "cripto_adx_fora_zona_ouro", isCrypto: true };
