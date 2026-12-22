@@ -476,7 +476,7 @@ function evaluateFiboPocGroup(
   const tc = mom.triggerCandle;
   const chop = base.marketRegime.choppinessIndex;
   const adx = base.marketRegime.adx;
-  const maxChop = isCrypto ? 50 : 54;
+  const maxChop = isCrypto ? 56 : 56;
 
   if (
     chop >= maxChop ||
@@ -614,8 +614,8 @@ function evaluateRsiBollingerGroup(
     return null;
   }
 
-  // Calibrado em candles reais: CHOP limpo (<50 Cripto / <54 Forex) + rejeição estrita na banda + RSI extremo
-  if (isCrypto && chop >= 50) {
+  // Calibrado em candles reais: permite range lateral (CHOP até 62), bloqueando apenas caos extremo
+  if (chop >= 62) {
     return null;
   }
   if (!isCrypto && chop >= 54) {
@@ -706,11 +706,11 @@ function evaluateSmcStructureGroup(
   const tc = base.momentum.triggerCandle;
   const chop = base.marketRegime.choppinessIndex;
   const adx = base.marketRegime.adx;
-  const maxChop = isCrypto ? 46 : 48;
+  const maxChop = isCrypto ? 56 : 56;
 
   if (
     chop >= maxChop ||
-    adx < 18 ||
+    adx < 12 ||
     tc.isClimaxBar ||
     zones.triggerCandleQuality === "OVEREXTENDED"
   ) {
@@ -856,13 +856,13 @@ function evaluateTrendPullbackProGroup(
 
   const callTriggerOk =
     mom.rsi50Pullback === "BULLISH_RESUME" &&
-    reg.adx >= 22 &&
-    reg.adx <= 36 &&
+    reg.adx >= 20 &&
+    reg.adx <= maxAdx &&
     tc.upperWickRatio < 0.25;
   const putTriggerOk =
     mom.rsi50Pullback === "BEARISH_RESUME" &&
-    reg.adx >= 22 &&
-    reg.adx <= 36 &&
+    reg.adx >= 20 &&
+    reg.adx <= maxAdx &&
     tc.lowerWickRatio < 0.25;
 
   if (callDirOk && callFiboOrZone && callTriggerOk && !putDirOk) {
@@ -936,12 +936,12 @@ function evaluateInstitutionalDefenseGroup(
   const edge = base.institutionalEdge;
   const zones = base.institutionalZones;
   const tc = mom.triggerCandle;
-  const maxChop = isCrypto ? 45 : 46;
+  const maxChop = isCrypto ? 56 : 56;
 
   if (
     reg.choppinessIndex >= maxChop ||
-    reg.adx < 19 ||
-    reg.efficiencyRatio < 0.22 ||
+    reg.adx < 12 ||
+    reg.efficiencyRatio < 0.12 ||
     tc.rangeToAtr < 0.35 ||
     tc.bodyRatio < 0.08 ||
     tc.isClimaxBar ||

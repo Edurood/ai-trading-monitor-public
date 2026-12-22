@@ -23,6 +23,7 @@ import { calculateFibonacci } from "@/lib/analysis/fibonacci";
 import {
   addCustomPatternGroupToConfig,
   DEFAULT_PATTERN_GROUPS_CONFIG,
+  resolveRegimeAutoPatternGroups,
   evaluateSimultaneousPatternGroups,
   normalizePatternGroupsConfig,
   removeCustomPatternGroupFromConfig,
@@ -838,5 +839,130 @@ describe("Arquitetura de 3 Camadas, 4 Pilares e Novos Combos Sinérgicos", () =>
     await saveCloudBankrollState(populatedPayload);
     const loadedBank = await loadCloudBankrollState();
     expect(hasCloudBankrollHistory(loadedBank.state)).toBe(true);
+  });
+
+  it("resolveRegimeAutoPatternGroups evita zonas mortas em todos os regimes (Tendência forte ADX>38, CHOP 48-55, Range, SMC e Squeeze)", () => {
+    // 1. Crypto em tendência forte com ADX 52 e CHOP 50 (antes caía na zona morta!)
+    const cryptoStrongTrend = makeBaseMock({
+      adx: 52,
+      chop: 50,
+      rsi: 54,
+      callZoneHits: ["Fibonacci Golden Pocket (50%–61.8%)"],
+      triggerQuality: "STRONG_REJECTION_CALL",
+    });
+    cryptoStrongTrend.trend = { direction: "ALTA", strength: 80 };
+    cryptoStrongTrend.marketRegime = {
+      ...cryptoStrongTrend.marketRegime,
+      emaAlignment: "BULLISH",
+      ema200Trend: "ABOVE",
+    };
+    cryptoStrongTrend.momentum = {
+      ...cryptoStrongTrend.momentum,
+      rsi50Pullback: "BULLISH_RESUME",
+      triggerCandle: {
+        ...cryptoStrongTrend.momentum.triggerCandle,
+        upperWickRatio: 0.1,
+      },
+    };
+    const g1 = resolveRegimeAutoPatternGroups(cryptoStrongTrend, "BTC/USDT");
+    expect(g1).toContain("TREND_PULLBACK_PRO");
+    expect(g1).toContain("CONFLUENCE_SNIPER");
+    const r1 = evaluateSimultaneousPatternGroups(cryptoStrongTrend, g1, "BTC/USDT");
+    expect(r1.bestMatch?.signal).toBe("CALL");
+
+    // 2. Range lateral Crypto com ADX 14 e CHOP 58 (antes RSI+Bollinger travava em CHOP >= 50!)
+    const cryptoRange = makeBaseMock({
+      adx: 14,
+      chop: 58,
+      rsi: 27,
+      bbSignal: "LOWER_BAND_REJECTION",
+      triggerQuality: "STRONG_REJECTION_CALL",
+    });
+    cryptoRange.trend = { direction: "LATERAL", strength: 20 };
+    const g2 = resolveRegimeAutoPatternGroups(cryptoRange, "ETH/USDT");
+    expect(g2).toContain("RSI_BOLLINGER");
+    const r2 = evaluateSimultaneousPatternGroups(cryptoRange, g2, "ETH/USDT");
+    expect(r2.bestMatch?.groupId).toBe("RSI_BOLLINGER");
+    expect(r2.bestMatch?.signal).toBe("CALL");
+
+    // 3. Defesa Institucional em Range (ADX 15, CHOP 52 — antes travava em ADX < 19 e CHOP >= 45!)
+    const instRange = makeBaseMock({
+      adx: 15,
+      chop: 52,
+      rsi: 38,
+      callZoneHits: ["Volume POC Sessão (Defesa Compradora)"],
+      triggerQuality: "STRONG_REJECTION_CALL",
+    });
+    instRange.trend = { direction: "LATERAL", strength: 25 };
+    instRange.marketRegime = {
+      ...instRange.marketRegime,
+      efficiencyRatio: 0.25,
+    };
+    instRange.momentum = {
+      ...instRange.momentum,
+      divergence: "REGULAR_BULLISH",
+      triggerCandle: {
+        ...instRange.momentum.triggerCandle,
+        rangeToAtr: 0.7,
+        bodyRatio: 0.4,
+      },
+    };
+    instRange.institutionalZones = {
+      ...instRange.institutionalZones,
+      putZoneHits: [],
+    };
+    instRange.institutionalEdge = {
+      ...instRange.institutionalEdge,
+      pivotPoints: {
+        ...instRange.institutionalEdge.pivotPoints,
+        putDefense: false,
+      },
+    };
+    const g3 = resolveRegimeAutoPatternGroups(instRange, "BTC/USDT");
+    expect(g3).toContain("INSTITUTIONAL_DEFENSE");
+    const r3 = evaluateSimultaneousPatternGroups(instRange, g3, "BTC/USDT");
+    expect(r3.bestMatch?.signal).toBe("CALL");
+
+    // 4. Liquidity Sweep SMC em Range (ADX 15, CHOP 52 — antes travava em ADX < 18 e CHOP >= 46!)
+    const smcRange = makeBaseMock({
+      adx: 15,
+      chop: 52,
+      rsi: 35,
+      callZoneHits: ["DonForex Suporte (W:4)"],
+      triggerQuality: "STRONG_REJECTION_CALL",
+    });
+    smcRange.trend = { direction: "LATERAL", strength: 20 };
+    smcRange.institutionalEdge = {
+      ...smcRange.institutionalEdge,
+      liquiditySweep: { type: "BULLISH_SWEEP", label: "Sweep Fundo", strength: 85 } as unknown as typeof smcRange.institutionalEdge.liquiditySweep,
+    };
+    const g4 = resolveRegimeAutoPatternGroups(smcRange, "SOL/USDT");
+    expect(g4).toContain("SMC_STRUCTURE");
+    const r4 = evaluateSimultaneousPatternGroups(smcRange, g4, "SOL/USDT");
+    expect(r4.bestMatch?.signal).toBe("CALL");
+
+    // 5. Squeeze Breakout com Volume
+    const squeezeSnap = makeBaseMock({
+      adx: 21,
+      chop: 49,
+      rsi: 60,
+      triggerQuality: "STRONG_REJECTION_CALL",
+    });
+    squeezeSnap.trend = { direction: "ALTA", strength: 75 };
+    squeezeSnap.institutionalEdge = {
+      ...squeezeSnap.institutionalEdge,
+      bollinger: {
+        ...squeezeSnap.institutionalEdge.bollinger,
+        squeezeBreakout: "BULLISH_BREAKOUT",
+      },
+    };
+    squeezeSnap.momentum = {
+      ...squeezeSnap.momentum,
+      obvTrend: "ACCUMULATING",
+    };
+    const g5 = resolveRegimeAutoPatternGroups(squeezeSnap, "BTC/USDT");
+    expect(g5).toContain("SQUEEZE_BREAKOUT");
+    const r5 = evaluateSimultaneousPatternGroups(squeezeSnap, g5, "BTC/USDT");
+    expect(r5.bestMatch?.signal).toBe("CALL");
   });
 });
