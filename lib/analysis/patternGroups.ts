@@ -609,8 +609,8 @@ function evaluateRsiBollingerGroup(
     return null;
   }
 
-  // Camada 2: RSI + Bollinger é reversão nas bordas — silencia em tendência forte (ADX >= 25 ou ADX >= 22 com fluxo direcional limpo)
-  if (base.marketRegime.contextMode === "TREND" || adx >= 25 || (adx >= 22 && er >= 0.45)) {
+  // Camada 2: RSI + Bollinger é reversão nas bordas — silencia em tendência (ADX >= 21 ou contexto TREND)
+  if (base.marketRegime.contextMode === "TREND" || adx >= 21 || (adx >= 19 && er >= 0.45)) {
     return null;
   }
 
@@ -939,6 +939,9 @@ function evaluateInstitutionalDefenseGroup(
 
   if (
     reg.choppinessIndex >= maxChop ||
+    reg.adx < 19 ||
+    reg.efficiencyRatio < 0.22 ||
+    tc.rangeToAtr < 0.35 ||
     tc.isClimaxBar ||
     zones.triggerCandleQuality === "OVEREXTENDED"
   ) {
@@ -955,6 +958,7 @@ function evaluateInstitutionalDefenseGroup(
     mom.vwapTouchRejection === "BEARISH_REJECTION";
 
   const callExhaustionOrFlow =
+    mom.rsi <= 62 &&
     zones.triggerCandleQuality === "STRONG_REJECTION_CALL" &&
     (mom.divergence === "REGULAR_BULLISH" ||
       mom.macdDivergence === "REGULAR_BULLISH" ||
@@ -962,6 +966,7 @@ function evaluateInstitutionalDefenseGroup(
       edge.volumeAbsorption.type === "BULLISH_ABSORPTION");
 
   const putExhaustionOrFlow =
+    mom.rsi >= 38 &&
     zones.triggerCandleQuality === "STRONG_REJECTION_PUT" &&
     (mom.divergence === "REGULAR_BEARISH" ||
       mom.macdDivergence === "REGULAR_BEARISH" ||

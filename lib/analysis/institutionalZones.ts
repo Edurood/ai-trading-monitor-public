@@ -101,10 +101,18 @@ export function analyzeInstitutionalZones(
   const low = Number(last.low);
   if (!Number.isFinite(close) || close <= 0) return empty;
 
-  const safeAtr =
-    Number.isFinite(atr) && atr > 0
-      ? atr
-      : Math.max(Math.abs(high - low), close * 0.0008);
+  let safeAtr = Number.isFinite(atr) && atr > 0 ? atr : 0;
+  if (safeAtr <= 0) {
+    const p = Math.min(14, candles.length - 1);
+    let trSum = 0;
+    for (let i = candles.length - p; i < candles.length; i++) {
+      const ch = Number(candles[i].high);
+      const cl = Number(candles[i].low);
+      const pc = Number(candles[i - 1].close);
+      trSum += Math.max(ch - cl, Math.abs(ch - pc), Math.abs(cl - pc));
+    }
+    safeAtr = p > 0 && trSum > 0 ? trSum / p : Math.max(Math.abs(high - low), close * 0.0008);
+  }
 
   const proximityBand = safeAtr * 0.7;
   const wallThreshold = safeAtr * 0.75;

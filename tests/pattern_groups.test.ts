@@ -590,6 +590,11 @@ describe("Arquitetura de 3 Camadas, 4 Pilares e Novos Combos Sinérgicos", () =>
       triggerQuality: "STRONG_REJECTION_CALL",
       chop: 40,
     });
+    instDefSnap.marketRegime = {
+      ...instDefSnap.marketRegime,
+      efficiencyRatio: 0.35,
+      adx: 24,
+    };
     instDefSnap.momentum = {
       ...instDefSnap.momentum,
       macdDivergence: "REGULAR_BULLISH",

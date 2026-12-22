@@ -102,8 +102,8 @@ export function evaluateCronSignalQuality(
   if (chop !== null && chop >= chopCeiling) {
     return { allowed: false, reason: "chop_elevado_mercado_sujo", isCrypto: crypto };
   }
-  if (input.pattern && /DOJI|INDECIS/i.test(input.pattern)) {
-    return { allowed: false, reason: "candle_indecisao_doji", isCrypto: crypto };
+  if (input.pattern && /DOJI|INDECIS|MARUBOZU/i.test(input.pattern)) {
+    return { allowed: false, reason: "candle_indecisao_ou_marubozu", isCrypto: crypto };
   }
 
   const isInstitutionalReversalGroup =
@@ -186,13 +186,14 @@ export function evaluateCronSignalQuality(
     if (adx !== null && (adx < 22 || (adx > 36 && !allowsStrongAlignedCrypto))) {
       return { allowed: false, reason: "cripto_adx_fora_zona_ouro", isCrypto: true };
     }
+    // Cripto no Sniper exige macro direcional real (M15/H1 em ALTA ou BAIXA, nunca LATERAL)
+    if (input.realMacroTrend && !isDirectionalMacro(input.realMacroTrend)) {
+      return { allowed: false, reason: "cripto_sniper_exige_macro_direcional", isCrypto: true };
+    }
     // Pares historicamente ruidosos (ETH/USDT 16,7%, SOL/USDT 0%, TRUMP/USDT 0%) exigem barra máxima
     if (HIGH_NOISE_CRYPTO_ASSETS.has(input.asset.toUpperCase())) {
       if (input.confidence < 88) {
         return { allowed: false, reason: "cripto_ruidosa_confianca_insuficiente", isCrypto: true };
-      }
-      if (input.realMacroTrend && !isDirectionalMacro(input.realMacroTrend)) {
-        return { allowed: false, reason: "cripto_ruidosa_exige_macro_direcional", isCrypto: true };
       }
     }
   } else {
