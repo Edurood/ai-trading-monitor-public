@@ -823,11 +823,12 @@ function evaluateTrendPullbackProGroup(
   const mom = base.momentum;
   const zones = base.institutionalZones;
   const tc = mom.triggerCandle;
-  const maxChop = isCrypto ? 48 : 50;
+  const maxChop = isCrypto ? 55 : 56;
+  const maxAdx = isCrypto ? 60 : 48;
 
   if (
     reg.adx < 20 ||
-    reg.adx > 38 ||
+    reg.adx > maxAdx ||
     reg.choppinessIndex >= maxChop ||
     tc.isClimaxBar ||
     zones.triggerCandleQuality === "OVEREXTENDED"
@@ -1372,7 +1373,7 @@ export function resolveRegimeAutoPatternGroups(
   const isCrypto = isCryptoAsset(asset || "");
   const reg = base.marketRegime;
   const bb = base.institutionalEdge.bollinger;
-  const maxChop = isCrypto ? 48 : 50;
+  const maxChop = isCrypto ? 55 : 56;
 
   if (
     bb.squeezeBreakout === "BULLISH_BREAKOUT" ||
@@ -1384,7 +1385,7 @@ export function resolveRegimeAutoPatternGroups(
   if (
     reg.adx >= 20 &&
     reg.choppinessIndex < maxChop &&
-    base.trend.direction !== "LATERAL"
+    (base.trend.direction !== "LATERAL" || reg.adx >= 22)
   ) {
     return [
       "TREND_PULLBACK_PRO",
