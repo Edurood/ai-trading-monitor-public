@@ -103,6 +103,8 @@ export interface ScreenerAssetItem {
   /** Grupo/padrão de indicadores que disparou o sinal (ex.: CONFLUENCE_SNIPER, FIBO_POC, RSI_BOLLINGER) */
   patternGroupId?: PatternGroupId;
   patternGroupLabel?: string;
+  /** Grupos especialistas ativados automaticamente pelo regime atual desta vela */
+  activeRegimeGroups?: PatternGroupId[];
   matchedPatternGroups?: Array<{
     groupId: PatternGroupId;
     badge: string;
@@ -975,6 +977,7 @@ async function scanSingleAsset(
       rsiValue: Number(closedAnalysis.momentum.rsi.toFixed(1)),
       adxValue: Number(closedAnalysis.marketRegime.adx.toFixed(1)),
       chopValue: Number(closedAnalysis.marketRegime.choppinessIndex.toFixed(1)),
+      activeRegimeGroups: closedRegimeGroups,
       fourPillarsSummary: closedAnalysis.signal.fourPillars?.summary,
       sessionName: economicRisk.sessionName,
       liquidityTier: economicRisk.liquidityTier,
