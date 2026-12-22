@@ -602,9 +602,13 @@ async function scanSingleAsset(
     !economicRisk.shouldBlockSignals &&
     effectiveScore >= 68;
 
+  const expectedCandleType = effectiveSignal === "CALL" ? "ALTA" : effectiveSignal === "PUT" ? "BAIXA" : null;
+  const alignedCandleName = expectedCandleType
+    ? closedAnalysis.candlePatterns?.find((p) => p.type === expectedCandleType)?.name
+    : closedAnalysis.candlePatterns?.[0]?.name;
   const primaryPattern =
     closedBestMatch?.patternLabel ||
-    closedAnalysis.candlePatterns?.[0]?.name ||
+    alignedCandleName ||
     closedAnalysis.confluences.factors?.[0] ||
     "Confluência Quantitativa";
 
@@ -823,7 +827,20 @@ async function scanSingleAsset(
       ? liveGroupEval
       : null;
 
-  const fastExp = computeFastEbinexExpiration(timeframe);
+  const baseFastExp = computeFastEbinexExpiration(timeframe);
+  const isReversalBounce2v =
+    (timeframe === "M5" || timeframe === "M15") &&
+    Boolean(
+      activeGroupEval?.matches?.some(
+        (m) => m.groupId === "INSTITUTIONAL_DEFENSE" || m.groupId === "RSI_BOLLINGER"
+      )
+    );
+  const fastExp = isReversalBounce2v
+    ? {
+        candles: 2,
+        label: timeframe === "M5" ? "10 min (2 velas M5 — Reversão)" : "30 min (2 velas M15 — Reversão)",
+      }
+    : baseFastExp;
   // Em M1, aprova desde que macro M15 não esteja contra (cluster M5 é bônus, não trava que zera confirmações)
   const topDownZoneValidated = realMacroAligned;
 

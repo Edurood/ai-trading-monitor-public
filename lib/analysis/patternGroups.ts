@@ -1385,20 +1385,27 @@ export function evaluateSimultaneousPatternGroups(
     (base.signal.signal === "CALL" || base.signal.signal === "PUT")
   ) {
     const def = getPatternGroupDefinition("CONFLUENCE_SNIPER");
-    matches.push({
-      groupId: "CONFLUENCE_SNIPER",
-      label: def.label,
-      shortLabel: def.shortLabel,
-      badge: def.badge,
-      signal: base.signal.signal,
-      score: clampScore(base.signal.score, 0, 100),
-      confidence: clampScore(base.signal.confidence, 0, 100),
-      patternLabel:
-        base.candlePatterns?.[0]?.name ||
-        base.confluences.factors?.[0] ||
-        "Confluência Quantitativa",
-      reasons: (base.signal.reasons || []).slice(0, 4),
-    });
+    const expectedCandleType = base.signal.signal === "CALL" ? "ALTA" : "BAIXA";
+    const alignedCandlePattern = base.candlePatterns?.find((p) => p.type === expectedCandleType);
+    const hasContraryCandlePattern = base.candlePatterns?.some(
+      (p) => p.type !== "NEUTRO" && p.type !== expectedCandleType
+    );
+    if (!hasContraryCandlePattern) {
+      matches.push({
+        groupId: "CONFLUENCE_SNIPER",
+        label: def.label,
+        shortLabel: def.shortLabel,
+        badge: def.badge,
+        signal: base.signal.signal,
+        score: clampScore(base.signal.score, 0, 100),
+        confidence: clampScore(base.signal.confidence, 0, 100),
+        patternLabel:
+          alignedCandlePattern?.name ||
+          base.confluences.factors?.[0] ||
+          "Confluência Quantitativa",
+        reasons: (base.signal.reasons || []).slice(0, 4),
+      });
+    }
   }
 
   if (enabledSet.has("FIBO_POC")) {
