@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: ai-trading-monitor-24x7
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev --no-audit --no-fund || npm install --include=dev --no-audit --no-fund
+    startCommand: npm run start:worker
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ENABLE_INTERNAL_LOOP
+        value: "true"
+      - key: CRON_TIMEFRAMES
+        value: M1,M5,M15
+      - key: CRON_MIN_SCORE
+        value: "75"
+      - key: CRON_MIN_CONFIDENCE
+        value: "65"
+      - key: CRON_EXPIRATION
+        value: "2"
+      - key: CRON_RECOMMENDED_STAKE_BRL
+        value: "5"
+      - key: CRON_PAYOUT_PERCENT
+        value: "87"
+      - key: CRON_SECRET
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false

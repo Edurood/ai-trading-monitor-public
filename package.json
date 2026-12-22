@@ -3,7 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "monitor": "vitest run tests/run_monitor_live.test.ts"
+    "monitor": "vitest run tests/run_monitor_live.test.ts",
+    "start:worker": "node server.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.22.0",
