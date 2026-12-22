@@ -210,6 +210,28 @@ describe("patternGroups — Grupos de Indicadores Simultâneos", () => {
     ]);
     expect(evalRes.combinedLabel).toContain("RSI+BB");
     expect(evalRes.combinedLabel).toContain("SMC Sweep");
+    expect(evalRes.bestMatch?.patternLabel).toContain("Multi-Confluência (2 grupos)");
+
+    const singleRsi = evaluateSimultaneousPatternGroups(mockSnap, ["RSI_BOLLINGER"], "EUR/USD");
+    expect(evalRes.bestMatch!.score).toBeGreaterThan(singleRsi.bestMatch!.score);
+    expect(evalRes.bestMatch!.confidence).toBeGreaterThan(singleRsi.bestMatch!.confidence);
+
+    // Contradição zero: se CONFLUENCE_SNIPER apontar PUT enquanto RSI_BOLLINGER aponta CALL, anula o sinal
+    const conflictSnap = makeBaseMock({
+      signal: "PUT",
+      rsi: 29.4,
+      bbSignal: "LOWER_BAND_REJECTION",
+      triggerQuality: "STRONG_REJECTION_CALL",
+      chop: 41,
+      adx: 20,
+    });
+    const conflictRes = evaluateSimultaneousPatternGroups(
+      conflictSnap,
+      ["CONFLUENCE_SNIPER", "RSI_BOLLINGER"],
+      "EUR/USD"
+    );
+    expect(conflictRes.bestMatch).toBeNull();
+    expect(conflictRes.matches).toEqual([]);
   });
 
   it("bloqueia RSI + Bollinger quando RSI não atingiu nível extremo calibrado (<=32 / >=68)", () => {

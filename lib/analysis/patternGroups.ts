@@ -1441,10 +1441,23 @@ export function evaluateSimultaneousPatternGroups(
     };
   }
 
+  // Trava de Contradição Zero: se grupos ativos discordarem (CALL vs PUT na mesma vela), anula o sinal
+  const hasCallMatch = matches.some((m) => m.signal === "CALL");
+  const hasPutMatch = matches.some((m) => m.signal === "PUT");
+  if (hasCallMatch && hasPutMatch) {
+    return {
+      enabledGroups,
+      enabledCustomGroupIds: customGroups.map((g) => g.id),
+      matches: [],
+      bestMatch: null,
+      combinedLabel: null,
+    };
+  }
+
   const priorityFor = (id: PatternGroupId) =>
     PATTERN_GROUP_DEFINITIONS.find((g) => g.id === id)?.priority ?? 86;
 
-  // Se grupos discordarem entre CALL e PUT na mesma vela, privilegia o de maior prioridade+score
+  // Todos os matches já estão na mesma direção -> ordena pelo mais forte e SOMA o peso dos grupos convergentes
   const sorted = [...matches].sort((a, b) => {
     const pa = priorityFor(a.groupId);
     const pb = priorityFor(b.groupId);
@@ -1453,15 +1466,38 @@ export function evaluateSimultaneousPatternGroups(
     return scoreB - scoreA;
   });
 
-  const bestMatch = sorted[0];
-  const agreeingMatches = sorted.filter((m) => m.signal === bestMatch.signal);
-  const combinedLabel = agreeingMatches.map((m) => m.badge).join(" + ");
+  const topMatch = sorted[0];
+  const extraGroupBonus = Math.min(10, (sorted.length - 1) * 5);
+  const mergedReasons = Array.from(
+    new Set(sorted.flatMap((m) => m.reasons || []))
+  ).slice(0, 6);
+
+  const summedBestMatch: PatternGroupMatch =
+    sorted.length >= 2
+      ? {
+          ...topMatch,
+          score: clampScore(
+            Math.max(...sorted.map((m) => m.score)) + extraGroupBonus,
+            50,
+            99
+          ),
+          confidence: clampScore(
+            Math.max(...sorted.map((m) => m.confidence)) + extraGroupBonus,
+            50,
+            98
+          ),
+          patternLabel: `Multi-Confluência (${sorted.length} grupos): ${topMatch.patternLabel}`,
+          reasons: mergedReasons,
+        }
+      : topMatch;
+
+  const combinedLabel = sorted.map((m) => m.badge).join(" + ");
 
   return {
     enabledGroups,
     enabledCustomGroupIds: customGroups.map((g) => g.id),
-    matches: agreeingMatches,
-    bestMatch,
+    matches: sorted,
+    bestMatch: summedBestMatch,
     combinedLabel,
   };
 }
