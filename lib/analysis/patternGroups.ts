@@ -1365,6 +1365,38 @@ function evaluateCustomPatternGroup(
   return null;
 }
 
+export function resolveRegimeAutoPatternGroups(
+  base: PatternEvaluationInput,
+  asset?: string
+): BuiltinPatternGroupId[] {
+  const isCrypto = isCryptoAsset(asset || "");
+  const reg = base.marketRegime;
+  const bb = base.institutionalEdge.bollinger;
+  const maxChop = isCrypto ? 48 : 50;
+
+  if (
+    bb.squeezeBreakout === "BULLISH_BREAKOUT" ||
+    bb.squeezeBreakout === "BEARISH_BREAKOUT"
+  ) {
+    return ["SQUEEZE_BREAKOUT", "SMC_STRUCTURE", "CONFLUENCE_SNIPER"];
+  }
+
+  if (
+    reg.adx >= 20 &&
+    reg.choppinessIndex < maxChop &&
+    base.trend.direction !== "LATERAL"
+  ) {
+    return [
+      "TREND_PULLBACK_PRO",
+      "CONFLUENCE_SNIPER",
+      "SMC_STRUCTURE",
+      "INSTITUTIONAL_DEFENSE",
+    ];
+  }
+
+  return ["RSI_BOLLINGER", "INSTITUTIONAL_DEFENSE", "FIBO_POC", "SMC_STRUCTURE"];
+}
+
 export function evaluateSimultaneousPatternGroups(
   base: PatternEvaluationInput,
   enabledGroupsInput?: PatternGroupId[] | null,

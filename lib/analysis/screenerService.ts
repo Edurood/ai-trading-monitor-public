@@ -33,6 +33,7 @@ import {
   DEFAULT_PATTERN_GROUPS_CONFIG,
   evaluateSimultaneousPatternGroups,
   normalizePatternGroupsConfig,
+  resolveRegimeAutoPatternGroups,
   type CustomPatternGroup,
   type PatternGroupId,
 } from "@/lib/analysis/patternGroups";
@@ -504,11 +505,11 @@ async function scanSingleAsset(
       DEFAULT_PATTERN_GROUPS_CONFIG.enabledGroups) as any,
     customGroups: options.customGroups ?? [],
   });
-  const activePatternGroups = normalizedGroupsCfg.enabledGroups;
   const activeCustomGroups = normalizedGroupsCfg.customGroups ?? [];
+  const closedRegimeGroups = resolveRegimeAutoPatternGroups(closedAnalysis, asset);
   const closedGroupEval = evaluateSimultaneousPatternGroups(
     closedAnalysis,
-    activePatternGroups,
+    closedRegimeGroups,
     asset,
     activeCustomGroups
   );
@@ -549,7 +550,7 @@ async function scanSingleAsset(
   const liveGroupEval = shouldEvaluateLiveForming
     ? evaluateSimultaneousPatternGroups(
         liveAnalysis,
-        activePatternGroups,
+        resolveRegimeAutoPatternGroups(liveAnalysis, asset),
         asset,
         activeCustomGroups
       )
