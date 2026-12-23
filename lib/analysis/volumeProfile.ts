@@ -124,20 +124,23 @@ export function calculateVolumeProfile(
 
   // Grade de preços quantizada e estável: evita que 1 centavo de variação nos extremos
   // desloque todos os bins e faça o POC pular artificialmente entre níveis vizinhos.
-  const rawBinSize = (maxPrice - minPrice) / Math.max(8, rowsCount);
+  const rawSpan = Math.max(1e-9, maxPrice - minPrice);
+  const effectiveRows = Math.max(8, Math.min(64, rowsCount));
+  const rawBinSize = rawSpan / effectiveRows;
   const mag = Math.pow(10, Math.floor(Math.log10(Math.max(rawBinSize, 1e-9))));
   const norm = rawBinSize / mag;
   const niceMult = norm <= 1.2 ? 1 : norm <= 2.2 ? 2 : norm <= 3.5 ? 2.5 : norm <= 7 ? 5 : 10;
   const binSize = Math.max(1e-9, niceMult * mag);
   const gridMin = Math.floor(minPrice / binSize) * binSize;
   const gridMax = Math.ceil(maxPrice / binSize) * binSize;
-  const effectiveRows = Math.max(8, Math.min(64, Math.round((gridMax - gridMin) / binSize)));
+  const gridRows = Math.max(8, Math.min(64, Math.ceil((gridMax - gridMin) / binSize)));
+  const finalBinSize = gridRows === 64 && gridMax - gridMin > binSize * 64 ? (gridMax - gridMin) / 64 : binSize;
 
   // 2. Inicializa os bins horizontais ancorados na grade fixa
   const bins: VolumeProfileBin[] = [];
-  for (let i = 0; i < effectiveRows; i++) {
-    const pLow = gridMin + i * binSize;
-    const pHigh = gridMin + (i + 1) * binSize;
+  for (let i = 0; i < gridRows; i++) {
+    const pLow = gridMin + i * finalBinSize;
+    const pHigh = gridMin + (i + 1) * finalBinSize;
     const pMid = (pLow + pHigh) / 2;
     bins.push({
       priceLow: pLow,
@@ -161,7 +164,10 @@ export function calculateVolumeProfile(
     const high = Number(c.high);
     const low = Number(c.low);
 
-    const candleSpan = Math.max(0.00001, high - low);
+    if (!Number.isFinite(open) || !Number.isFinite(high) || !Number.isFinite(low) || !Number.isFinite(close)) {
+      return;
+    }
+    const candleSpan = Math.max(0, high - low);
     const isBull = close >= open;
 
     // Volume do candle: usa volume real quando disponível (Crypto/Exchange);
@@ -175,13 +181,26 @@ export function calculateVolumeProfile(
     grandTotalVolume += candleVol;
 
     // Proporção de compra vs venda baseada na anatomia do candle
-    const bodyRatio = Math.min(1, Math.abs(close - open) / candleSpan);
+    const bodyRatio = candleSpan > 0 ? Math.min(1, Math.abs(close - open) / candleSpan) : 0;
     const buyRatio = isBull ? 0.5 + bodyRatio * 0.35 : 0.5 - bodyRatio * 0.35;
     const sellRatio = 1 - buyRatio;
 
-    // Encontra quais bins o candle cruza
-    bins.forEach((bin) => {
-      // Interseção entre [low, high] do candle e [bin.priceLow, bin.priceHigh]
+    if (candleSpan <= 1e-12) {
+      const idx = Math.max(0, Math.min(bins.length - 1, Math.floor((close - gridMin) / finalBinSize)));
+      const b = bins[idx];
+      if (b) {
+        b.buyVolume += candleVol * buyRatio;
+        b.sellVolume += candleVol * sellRatio;
+        b.totalVolume += candleVol;
+      }
+      return;
+    }
+
+    // O(1) slice de bins sobrepostos
+    const startIdx = Math.max(0, Math.floor((low - gridMin) / finalBinSize));
+    const endIdx = Math.min(bins.length - 1, Math.floor((high - gridMin) / finalBinSize));
+    for (let bi = startIdx; bi <= endIdx; bi++) {
+      const bin = bins[bi];
       const overlapLow = Math.max(low, bin.priceLow);
       const overlapHigh = Math.min(high, bin.priceHigh);
       if (overlapHigh > overlapLow) {
@@ -191,7 +210,7 @@ export function calculateVolumeProfile(
         bin.sellVolume += binVolume * sellRatio;
         bin.totalVolume += binVolume;
       }
-    });
+    }
   });
 
   // 4. Localiza o POC (Point of Control)

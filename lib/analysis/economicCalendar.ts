@@ -315,7 +315,7 @@ export function evaluateEconomicEventRisk(
           id: "us-macro-1330",
           title: "Janela Macro EUA (CPI/PPI/Pedidos Auxílio-Desemprego)",
           currency: "USD",
-          impact: nowDate.getUTCDate() >= 10 && nowDate.getUTCDate() <= 16 ? "3_TOUROS" : "2_TOUROS",
+          impact: "2_TOUROS",
           minutesToEvent: usMacroDiff,
           windowLabel: "13:30 UTC",
           description: "Horário padrão de divulgação de indicadores de inflação e emprego dos EUA.",

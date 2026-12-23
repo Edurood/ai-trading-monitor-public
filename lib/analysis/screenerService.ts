@@ -536,7 +536,9 @@ async function scanSingleAsset(
     macroReason: economicRisk.reason,
   });
   const { preAlertWindowSec } = getTimingThresholds(timeframe);
+  const hasDistinctFormingBar = formingCandle !== null && closedCandles.length < ordered.length;
   const shouldEvaluateLiveForming =
+    hasDistinctFormingBar &&
     !economicRisk.shouldBlockSignals &&
     closedPrimarySignal === "AGUARDAR" &&
     prelimTiming.secondsRemaining <= preAlertWindowSec &&
@@ -622,7 +624,9 @@ async function scanSingleAsset(
     effectiveSignal !== "AGUARDAR"
       ? effectiveSignal
       : shouldEvaluateLiveForming && !economicRisk.shouldBlockSignals
-      ? liveAnalysis.signal.signal
+      ? livePrimarySignal !== "AGUARDAR"
+        ? livePrimarySignal
+        : liveAnalysis.signal.signal
       : "AGUARDAR";
 
   // Validação Multi-Timeframe REAL (M15 real para M1/M5; H1 real para M15)

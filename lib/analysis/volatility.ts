@@ -76,15 +76,19 @@ export function analyzeVolatility(
   const sumRecent = recentSlice.reduce((acc, val) => acc + val, 0);
   const atr = actualPeriod > 0 ? sumRecent / actualPeriod : 0;
 
-  // 3. Calcula ATR histórico de referência (média ampla de até 50 candles)
-  const baselinePeriod = Math.min(50, trValues.length);
-  const baselineSlice = trValues.slice(-baselinePeriod);
+  // 3. Calcula ATR histórico de referência excluindo a janela recente (evita o próprio pico se diluir)
+  const histEnd = trValues.length > actualPeriod + 10 ? trValues.length - actualPeriod : trValues.length;
+  const baselineSlice = trValues.slice(Math.max(0, histEnd - 50), histEnd);
   const sumBaseline = baselineSlice.reduce((acc, val) => acc + val, 0);
-  const baselineAtr = baselinePeriod > 0 ? sumBaseline / baselinePeriod : atr;
+  const baselineAtr = baselineSlice.length > 0 ? sumBaseline / baselineSlice.length : atr;
 
-  const currentPrice = Number(candles[endIndex].close) || 1;
-  const atrPercent = (atr / currentPrice) * 100;
-  const relativeVolatility = baselineAtr > 0 ? atr / baselineAtr : 1.0;
+  const rawClose = Number(candles[endIndex].close);
+  const currentPrice = Number.isFinite(rawClose) && rawClose > 0 ? rawClose : 1;
+  const atrPercent = Number.isFinite(atr) ? (atr / currentPrice) * 100 : 0;
+  const relativeVolatility =
+    Number.isFinite(atr) && Number.isFinite(baselineAtr) && baselineAtr > 0
+      ? atr / baselineAtr
+      : 1.0;
 
   // 4. Classificação de Regime
   let regime: VolatilityRegime = "NORMAL";

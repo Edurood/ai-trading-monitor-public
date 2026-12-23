@@ -712,7 +712,7 @@ function evaluateSmcStructureGroup(
   const tc = base.momentum.triggerCandle;
   const chop = base.marketRegime.choppinessIndex;
   const adx = base.marketRegime.adx;
-  const maxChop = isCrypto ? 56 : 56;
+  const maxChop = 53;
 
   if (
     chop >= maxChop ||

@@ -171,7 +171,7 @@ export function computeBaseMarketAnalysis(
   const lastConsolidatedCandle =
     lastConsolidatedIndex >= 0 ? consolidatedCandles[lastConsolidatedIndex] : lastCandle;
 
-  const dataQuality = auditDataQuality(orderedCandles, timeframe);
+  const dataQuality = auditDataQuality(consolidatedCandles, timeframe);
   // Zero-Repaint Estrito: TODOS os motores estruturais e de sinal operam sobre velas fechadas (consolidatedCandles),
   // eliminando oscilações segundo a segundo durante a formação da vela ao vivo.
   const trend = analyzeTrend(consolidatedCandles);
@@ -375,9 +375,11 @@ export function finalizeSnapshotForStrategy(
     return true;
   });
 
+  const effectiveIdx = Math.max(0, base.consolidatedCandles.length - 1);
+  const effectiveCandle = base.consolidatedCandles[effectiveIdx] ?? base.lastCandle;
   const evidenceRegistry: EvidenceRegistry = buildEvidenceRegistry(
-    base.lastCandle?.datetime ?? "",
-    base.lastIndex,
+    effectiveCandle?.datetime ?? "",
+    effectiveIdx,
     rawEvidences
   );
 

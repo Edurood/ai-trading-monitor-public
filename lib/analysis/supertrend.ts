@@ -140,7 +140,7 @@ export function calculateSuperTrend(
     let curDir: "UP" | "DOWN" = prevDir;
 
     if (prevDir === "UP") {
-      if (closes[i] < finalLower[i - 1]) {
+      if (closes[i] < finalLower[i]) {
         curDir = "DOWN";
         signals.push({
           index: i,
@@ -153,7 +153,7 @@ export function calculateSuperTrend(
       }
     } else {
       // prevDir === "DOWN"
-      if (closes[i] > finalUpper[i - 1]) {
+      if (closes[i] > finalUpper[i]) {
         curDir = "UP";
         signals.push({
           index: i,

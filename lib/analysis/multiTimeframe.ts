@@ -93,8 +93,8 @@ function synthesizeCandle(candles: Candle[], blockEpoch: number): Candle {
   return {
     datetime: new Date(blockEpoch).toISOString(),
     open,
-    high: maxHigh.toFixed(5),
-    low: minLow.toFixed(5),
+    high: String(maxHigh),
+    low: String(minLow),
     close,
   };
 }
@@ -115,6 +115,8 @@ export function getRecommendedMacroTimeframe(currentTimeframe: string): string {
       return "H1";
     case "H1":
       return "H4";
+    case "H4":
+      return "D1";
     default:
       return "H1";
   }

@@ -52,6 +52,8 @@ export function getTimingThresholds(timeframe: string): {
   switch (timeframe) {
     case "M1":
       return { tfSec, safeWindowSec: 12, preAlertWindowSec: 35 };
+    case "M2":
+      return { tfSec, safeWindowSec: 18, preAlertWindowSec: 45 };
     case "M5":
       return { tfSec, safeWindowSec: 40, preAlertWindowSec: 130 };
     case "M15":
@@ -94,7 +96,9 @@ export function evaluateEntryTimingWindow(params: {
   let secondsElapsed = 0;
   if (candleStartMs !== null) {
     const rawElapsed = Math.floor((nowMs - candleStartMs) / 1000);
-    if (rawElapsed >= 0 && rawElapsed < tfSec) {
+    if (rawElapsed >= -5 && rawElapsed < 0) {
+      secondsElapsed = 0;
+    } else if (rawElapsed >= 0 && rawElapsed < tfSec) {
       secondsElapsed = rawElapsed;
     } else if (rawElapsed >= tfSec && rawElapsed < 24 * 3600) {
       secondsElapsed = rawElapsed;

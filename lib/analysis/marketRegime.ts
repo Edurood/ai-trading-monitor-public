@@ -312,8 +312,8 @@ export function analyzeMarketRegime(
       shortPath += Math.abs(closes[i] - closes[i - 1]);
     }
   }
-  const shortNet = Math.abs(closes[n - 1] - closes[n - 1 - shortLookback]);
-  const shortER = shortPath > 0 ? shortNet / shortPath : 0;
+  const shortNet = Math.abs(closes[n - 1] - closes[n - shortLookback]);
+  const shortER = shortPath > 0 ? Math.min(1, shortNet / shortPath) : 0;
   const isMicroChop =
     (colorFlips6 >= 3 && shortER < 0.28) ||
     (colorFlips6 >= 4 && shortER < 0.42 && !(adx >= 25 && choppinessIndex < 48));
@@ -331,9 +331,13 @@ export function analyzeMarketRegime(
       else if (o > c) maxBearBody = Math.max(maxBearBody, o - c);
     }
     const net3 = closes[n - 1] - closes[n - 4];
-    if (maxBullBody >= safeAtrVal * 1.35 || net3 >= safeAtrVal * 1.25) {
+    const bullTrig = maxBullBody >= safeAtrVal * 1.35 || net3 >= safeAtrVal * 1.25;
+    const bearTrig = maxBearBody >= safeAtrVal * 1.35 || net3 <= -safeAtrVal * 1.25;
+    if (bullTrig && bearTrig) {
+      recentCounterImpulse = net3 >= 0 ? "BULLISH_IMPULSE" : "BEARISH_IMPULSE";
+    } else if (bullTrig) {
       recentCounterImpulse = "BULLISH_IMPULSE";
-    } else if (maxBearBody >= safeAtrVal * 1.35 || net3 <= -safeAtrVal * 1.25) {
+    } else if (bearTrig) {
       recentCounterImpulse = "BEARISH_IMPULSE";
     }
   }

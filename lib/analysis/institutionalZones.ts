@@ -235,7 +235,6 @@ export function analyzeInstitutionalZones(
       if (low <= lineP + proximityBand * 0.5 && close >= lineP - proximityBand * 0.25) {
         callFamilies.add("DONFOREX");
         callZoneHits.push(`DonForex LTA Diagonal (${lta.label})`);
-        break;
       }
       const distBelowLta = close - lineP;
       if (!putWallObstacle && lta.touches >= 3 && distBelowLta > safeAtr * 0.1 && distBelowLta < wallThreshold * 0.85) {
@@ -248,7 +247,6 @@ export function analyzeInstitutionalZones(
       if (high >= lineP - proximityBand * 0.5 && close <= lineP + proximityBand * 0.25) {
         putFamilies.add("DONFOREX");
         putZoneHits.push(`DonForex LTB Diagonal (${ltb.label})`);
-        break;
       }
       const distAboveLtb = lineP - close;
       if (!callWallObstacle && ltb.touches >= 3 && distAboveLtb > safeAtr * 0.1 && distAboveLtb < wallThreshold * 0.85) {

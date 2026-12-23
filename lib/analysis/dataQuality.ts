@@ -41,11 +41,13 @@ export interface DataQualityReport {
 
 const TIMEFRAME_MINUTES_MAP: Record<string, number> = {
   M1: 1,
+  M2: 2,
   M5: 5,
   M15: 15,
   M30: 30,
   H1: 60,
   H4: 240,
+  D1: 1440,
 };
 
 export function getTimeframeMinutes(timeframe?: string): number {
@@ -209,8 +211,8 @@ export function auditDataQuality(
         candleHasCriticalError = true;
       }
 
-      // Open e Close devem estar contidos na faixa [low, high] com tolerância para arredondamento
-      const tolerance = 0.00005;
+      // Open e Close devem estar contidos na faixa [low, high] com tolerância proporcional ao preço
+      const tolerance = Math.max(1e-8, high * 0.0001);
       if (open > high + tolerance || open < low - tolerance) {
         issues.push({
           type: "PRICE_INCONSISTENCY",

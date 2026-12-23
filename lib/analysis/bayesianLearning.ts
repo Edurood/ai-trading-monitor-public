@@ -343,9 +343,9 @@ export function buildHourlyHeatmap(
     const expectedEvPercent = computeExpectedEvPercent(bayesianWinRate, payoutPercent);
 
     let status: "OURO" | "NEUTRO" | "EVITAR" = "NEUTRO";
-    if (decisive >= 6 && bayesianWinRate >= breakeven + 3) {
+    if (decisive >= 8 && bayesianWinRate >= breakeven + 3) {
       status = "OURO";
-    } else if (decisive >= 6 && bayesianWinRate <= breakeven - 3) {
+    } else if (decisive >= 8 && bayesianWinRate <= breakeven - 7) {
       status = "EVITAR";
     }
 
@@ -526,11 +526,23 @@ export function evaluateSetupBayesianTrust(params: {
     trustLabel = `Em Observação (${decisive}/${MIN_DECISIVE_TRADES_FOR_REAL} • ${scopeSuffix})`;
   }
 
-  const heatmap = buildHourlyHeatmap(
-    assetTfPool.length >= 10 ? assetTfPool : samples,
-    payoutPercent
-  );
-  const hourCell = heatmap[Math.max(0, Math.min(23, hourUtc))];
+  // Só usa heatmap horário quando há amostra suficiente do próprio par/TF (nunca mistura ativos globais para vetar um par)
+  const heatmap =
+    assetTfPool.length >= 10 ? buildHourlyHeatmap(assetTfPool, payoutPercent) : null;
+  const hourCell = heatmap
+    ? heatmap[Math.max(0, Math.min(23, hourUtc))]
+    : {
+        hourUtc,
+        hourLabel: `${String(hourUtc).padStart(2, "0")}h`,
+        total: 0,
+        wins: 0,
+        losses: 0,
+        draws: 0,
+        rawWinRate: 0,
+        bayesianWinRate: baseTrust.bayesianWinRate,
+        expectedEvPercent: 0,
+        status: "NEUTRO" as const,
+      };
 
   let totalDelta = baseDelta;
   if (hourCell.status === "OURO") totalDelta = Math.min(8, totalDelta + 2);

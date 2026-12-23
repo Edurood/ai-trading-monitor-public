@@ -1252,7 +1252,7 @@ async function handleCronExecution(req: NextRequest) {
             }
           }
         }
-        if (!dryRun) {
+        if (!effectiveDryRun) {
           console.log(
             `[worker-brain] ${item.asset} ${tf} | Regime: ${item.regimeLabel || item.trend} (ADX ${item.adxValue ?? "-"} CHOP ${item.chopValue ?? "-"}) | Ativos: [${(item.activeRegimeGroups || []).join(",")}] | Score: ${item.score}/${item.confidence}% | Decisão: ${item.signal} (${item.pattern || "sem gatilho"})`
           );
@@ -1525,7 +1525,7 @@ async function handleCronExecution(req: NextRequest) {
             discordWebhookUrl,
             item,
             tf,
-            expiration,
+            effectiveExpirationCandles,
             bayesian.trustLabel,
             recommendedStakeBRL
           );
