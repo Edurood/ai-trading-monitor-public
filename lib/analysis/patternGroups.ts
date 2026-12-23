@@ -726,20 +726,36 @@ function evaluateSmcStructureGroup(
   // Calibrado em candles reais: Liquidity Sweep de pivô estrutural + Rejeição Forte + ao menos 1 confirmação institucional/extremo
   const bullSweep = edge.liquiditySweep.type === "BULLISH_SWEEP";
   const bearSweep = edge.liquiditySweep.type === "BEARISH_SWEEP";
+  const counterHeavyBear =
+    base.marketRegime.adx >= 35 &&
+    base.marketRegime.emaAlignment === "BEARISH" &&
+    base.trend.direction === "BAIXA";
+  const counterHeavyBull =
+    base.marketRegime.adx >= 35 &&
+    base.marketRegime.emaAlignment === "BULLISH" &&
+    base.trend.direction === "ALTA";
+  const bullCounterRsiOk =
+    base.marketRegime.emaAlignment !== "BEARISH" || base.momentum.rsi <= 34;
+  const bearCounterRsiOk =
+    base.marketRegime.emaAlignment !== "BULLISH" || base.momentum.rsi >= 66;
   const bullAbsorb = edge.volumeAbsorption.type === "BULLISH_ABSORPTION";
   const bearAbsorb = edge.volumeAbsorption.type === "BEARISH_ABSORPTION";
   const callConfluenceOk =
-    zones.callClusterStrength >= 1 ||
-    bullAbsorb ||
-    base.momentum.rsi <= 42 ||
-    base.momentum.divergence === "REGULAR_BULLISH" ||
-    edge.bollinger.signal === "LOWER_BAND_REJECTION";
+    !counterHeavyBear &&
+    bullCounterRsiOk &&
+    (zones.callClusterStrength >= 1 ||
+      bullAbsorb ||
+      base.momentum.rsi <= 42 ||
+      base.momentum.divergence === "REGULAR_BULLISH" ||
+      edge.bollinger.signal === "LOWER_BAND_REJECTION");
   const putConfluenceOk =
-    zones.putClusterStrength >= 1 ||
-    bearAbsorb ||
-    base.momentum.rsi >= 58 ||
-    base.momentum.divergence === "REGULAR_BEARISH" ||
-    edge.bollinger.signal === "UPPER_BAND_REJECTION";
+    !counterHeavyBull &&
+    bearCounterRsiOk &&
+    (zones.putClusterStrength >= 1 ||
+      bearAbsorb ||
+      base.momentum.rsi >= 58 ||
+      base.momentum.divergence === "REGULAR_BEARISH" ||
+      edge.bollinger.signal === "UPPER_BAND_REJECTION");
 
   const callValid =
     bullSweep &&
@@ -836,6 +852,7 @@ function evaluateTrendPullbackProGroup(
     reg.adx < 20 ||
     reg.adx > maxAdx ||
     reg.choppinessIndex >= maxChop ||
+    (reg.efficiencyRatio < 0.1 && reg.choppinessIndex >= 48) ||
     tc.isClimaxBar ||
     zones.triggerCandleQuality === "OVEREXTENDED"
   ) {
@@ -1086,6 +1103,7 @@ function evaluateSqueezeBreakoutGroup(
 
   if (
     bullBreak &&
+    mom.rsi <= 77 &&
     (reg.emaAlignment === "BULLISH" || base.trend.direction === "ALTA") &&
     highVolOrObvCall &&
     !zones.callWallObstacle
@@ -1113,6 +1131,7 @@ function evaluateSqueezeBreakoutGroup(
 
   if (
     bearBreak &&
+    mom.rsi >= 23 &&
     (reg.emaAlignment === "BEARISH" || base.trend.direction === "BAIXA") &&
     highVolOrObvPut &&
     !zones.putWallObstacle

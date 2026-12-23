@@ -855,6 +855,7 @@ describe("Arquitetura de 3 Camadas, 4 Pilares e Novos Combos Sinérgicos", () =>
       ...cryptoStrongTrend.marketRegime,
       emaAlignment: "BULLISH",
       ema200Trend: "ABOVE",
+      efficiencyRatio: 0.25,
     };
     cryptoStrongTrend.momentum = {
       ...cryptoStrongTrend.momentum,
