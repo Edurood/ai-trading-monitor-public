@@ -414,7 +414,7 @@ export async function auditAndSettleAnalyses({
   asset,
   timeframe,
 }: {
-  candles: Array<{ datetime: string; close: string | number }>;
+  candles: Array<{ datetime: string; open?: string | number; close: string | number }>;
   asset: string;
   timeframe: string;
 }) {
@@ -472,53 +472,76 @@ export async function auditAndSettleAnalyses({
   }> = [];
 
   for (const record of pending) {
-    const normRecordTime = normalizeCandleDatetime(record.analyzed_at);
-    const entryData = candleMap.get(normRecordTime);
-    const recordMs = entryData?.ms ?? parseUtcMs(record.analyzed_at) ?? parseUtcMs(normRecordTime);
-    if (recordMs === null) continue;
-
+    const recFactors = (record.factors && typeof record.factors === "object"
+      ? record.factors
+      : {}) as Record<string, unknown>;
     const expCandles = Math.max(1, Number(record.expiration) || 1);
     let exitPrice: number | null = null;
-    let entryPrice: number | null =
-      typeof record.entry_price === "number" && Number.isFinite(record.entry_price)
-        ? record.entry_price
-        : entryData?.close ?? null;
+    let entryPrice: number | null = null;
 
-    if (entryData) {
-      const exitIdx = entryData.index + expCandles;
-      // Só liquida quando a vela de saída já fechou (ou existe vela posterior no histórico)
-      if (exitIdx < candles.length - 1) {
-        exitPrice = Number(candles[exitIdx].close);
-      } else if (exitIdx === candles.length - 1) {
-        const exitCandleMs = parseUtcMs(candles[exitIdx].datetime);
-        if (exitCandleMs !== null && Date.now() >= exitCandleMs + tfMs) {
+    if (recFactors.settlementVersion === 2 && typeof recFactors.entryAt === "string" && recFactors.entryAt.trim()) {
+      const entryNorm = normalizeCandleDatetime(recFactors.entryAt);
+      const entryCandle = candleMap.get(entryNorm);
+      if (entryCandle) {
+        entryPrice = Number(candles[entryCandle.index].open ?? candles[entryCandle.index].close);
+        const exitIdx = entryCandle.index + expCandles - 1;
+        if (exitIdx < candles.length - 1) {
           exitPrice = Number(candles[exitIdx].close);
-        }
-      }
-    }
-
-    // Fallback por timestamp real (resolve lacunas de 1 min do Yahoo Finance em Forex/DXY!)
-    if (exitPrice === null && entryPrice !== null) {
-      const targetExitMs = recordMs + expCandles * tfMs;
-      // Garante que a vela de saída já encerrou (existe vela estritamente posterior ou relógio já passou do fechamento)
-      if (latestCandleMs > targetExitMs || Date.now() >= targetExitMs + tfMs) {
-        let bestCandle: { close: number; ms: number } | null = null;
-        let bestDiff = Infinity;
-        for (const c of parsedCandles) {
-          const diff = Math.abs(c.ms - targetExitMs);
-          if (diff <= tfMs * 1.5 && diff < bestDiff) {
-            bestDiff = diff;
-            bestCandle = c;
+        } else if (exitIdx === candles.length - 1) {
+          const exitCandleMs = parseUtcMs(candles[exitIdx].datetime);
+          if (exitCandleMs !== null && Date.now() >= exitCandleMs + tfMs) {
+            exitPrice = Number(candles[exitIdx].close);
           }
         }
-        // Se houve gap maior que 1.5 velas (ex.: baixa liquidez), usa a primeira vela fechada após targetExitMs
-        if (!bestCandle) {
-          bestCandle =
-            parsedCandles.find((c) => c.ms >= targetExitMs && c.ms <= targetExitMs + tfMs * 6) ??
-            null;
+      }
+      // v2 nunca aproxima com vela errada: se a vela exata ainda não fechou/chegou, mantém pendente.
+    } else {
+      const normRecordTime = normalizeCandleDatetime(record.analyzed_at);
+      const entryData = candleMap.get(normRecordTime);
+      const recordMs = entryData?.ms ?? parseUtcMs(record.analyzed_at) ?? parseUtcMs(normRecordTime);
+      if (recordMs === null) continue;
+
+      entryPrice =
+        typeof record.entry_price === "number" && Number.isFinite(record.entry_price)
+          ? record.entry_price
+          : entryData?.close ?? null;
+
+      if (entryData) {
+        const exitIdx = entryData.index + expCandles;
+        // Só liquida quando a vela de saída já fechou (ou existe vela posterior no histórico)
+        if (exitIdx < candles.length - 1) {
+          exitPrice = Number(candles[exitIdx].close);
+        } else if (exitIdx === candles.length - 1) {
+          const exitCandleMs = parseUtcMs(candles[exitIdx].datetime);
+          if (exitCandleMs !== null && Date.now() >= exitCandleMs + tfMs) {
+            exitPrice = Number(candles[exitIdx].close);
+          }
         }
-        if (bestCandle && (bestCandle.ms < latestCandleMs || Date.now() >= bestCandle.ms + tfMs)) {
-          exitPrice = bestCandle.close;
+      }
+
+      // Fallback por timestamp real (resolve lacunas de 1 min do Yahoo Finance em Forex/DXY!)
+      if (exitPrice === null && entryPrice !== null) {
+        const targetExitMs = recordMs + expCandles * tfMs;
+        // Garante que a vela de saída já encerrou (existe vela estritamente posterior ou relógio já passou do fechamento)
+        if (latestCandleMs > targetExitMs || Date.now() >= targetExitMs + tfMs) {
+          let bestCandle: { close: number; ms: number } | null = null;
+          let bestDiff = Infinity;
+          for (const c of parsedCandles) {
+            const diff = Math.abs(c.ms - targetExitMs);
+            if (diff <= tfMs * 1.5 && diff < bestDiff) {
+              bestDiff = diff;
+              bestCandle = c;
+            }
+          }
+          // Se houve gap maior que 1.5 velas (ex.: baixa liquidez), usa a primeira vela fechada após targetExitMs
+          if (!bestCandle) {
+            bestCandle =
+              parsedCandles.find((c) => c.ms >= targetExitMs && c.ms <= targetExitMs + tfMs * 6) ??
+              null;
+          }
+          if (bestCandle && (bestCandle.ms < latestCandleMs || Date.now() >= bestCandle.ms + tfMs)) {
+            exitPrice = bestCandle.close;
+          }
         }
       }
     }
@@ -531,9 +554,6 @@ export async function auditAndSettleAnalyses({
         res = exitPrice < entryPrice ? "WIN" : exitPrice > entryPrice ? "LOSS" : "DRAW";
       }
 
-      const recFactors = (record.factors && typeof record.factors === "object"
-        ? record.factors
-        : {}) as Record<string, unknown>;
       updatesToRun.push({
         id: record.id,
         asset: record.asset,

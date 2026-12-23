@@ -182,11 +182,9 @@ export function analyzeInstitutionalEdge(
   // 2) LIQUIDITY SWEEP / STOP HUNT (Varredura de pivô estrutural confirmado — 2 velas de cada lado, entre 3 e 60 barras atrás)
   const lookbackStart = Math.max(2, n - 62);
   const lookbackEnd = n - 4;
-  let swingHigh = -Infinity;
-  let swingLow = Infinity;
-  let nearestSwingHigh = -Infinity;
-  let nearestSwingLow = Infinity;
-  for (let i = lookbackStart; i < lookbackEnd; i++) {
+  const pivotHighs: number[] = [];
+  const pivotLows: number[] = [];
+  for (let i = lookbackEnd - 1; i >= lookbackStart; i--) {
     const ch = Number(candles[i].high);
     const cl = Number(candles[i].low);
     const isPivotHigh =
@@ -199,22 +197,9 @@ export function analyzeInstitutionalEdge(
       cl <= Number(candles[i - 2].low) &&
       cl <= Number(candles[i + 1].low) &&
       cl <= Number(candles[i + 2].low);
-    if (isPivotHigh) {
-      if (ch > swingHigh) swingHigh = ch;
-      if (low < ch && ch > nearestSwingHigh) nearestSwingHigh = ch;
-      if (high > ch - safeAtr * 0.2) nearestSwingHigh = Math.max(nearestSwingHigh, ch);
-    }
-    if (isPivotLow) {
-      if (cl < swingLow) swingLow = cl;
-      if (low < cl + safeAtr * 0.2) {
-        if (!Number.isFinite(nearestSwingLow) || nearestSwingLow === Infinity || cl < nearestSwingLow) {
-          nearestSwingLow = cl;
-        }
-      }
-    }
+    if (isPivotHigh) pivotHighs.push(ch);
+    if (isPivotLow) pivotLows.push(cl);
   }
-  const targetSweepHigh = swingHigh;
-  const targetSweepLow = swingLow;
 
   let sweepType: LiquiditySweepType = "NONE";
   let sweptLevel: number | null = null;
@@ -223,31 +208,30 @@ export function analyzeInstitutionalEdge(
   const minPenetration = safeAtr * 0.08;
   const maxPenetration = safeAtr * 1.4;
 
-  // Varredura de Fundo (Bullish Sweep): pavio furou pivô estrutural de fundo, mas fechou de volta ACIMA
-  if (
-    Number.isFinite(targetSweepLow) &&
-    targetSweepLow < Infinity &&
-    low < targetSweepLow - minPenetration &&
-    targetSweepLow - low <= maxPenetration &&
-    close > targetSweepLow &&
+  const sweptLow =
     lowerWick / range >= 0.35
-  ) {
+      ? pivotLows.find(
+          (p) => low < p - minPenetration && p - low <= maxPenetration && close > p
+        )
+      : undefined;
+  const sweptHigh =
+    upperWick / range >= 0.35
+      ? pivotHighs.find(
+          (p) => high > p + minPenetration && high - p <= maxPenetration && close < p
+        )
+      : undefined;
+
+  // Varredura de Fundo (Bullish Sweep): pavio furou pivô estrutural de fundo, mas fechou de volta ACIMA
+  if (sweptLow !== undefined) {
     sweepType = "BULLISH_SWEEP";
-    sweptLevel = targetSweepLow;
-    sweepDesc = `Liquidity Sweep de Fundo estrutural (varreu ${targetSweepLow.toFixed(close < 1 ? 5 : 2)} e fechou acima)`;
+    sweptLevel = sweptLow;
+    sweepDesc = `Liquidity Sweep de Fundo estrutural (varreu ${sweptLow.toFixed(close < 1 ? 5 : 2)} e fechou acima)`;
   }
   // Varredura de Topo (Bearish Sweep): pavio furou pivô estrutural de topo, mas fechou de volta ABAIXO
-  else if (
-    Number.isFinite(targetSweepHigh) &&
-    targetSweepHigh > -Infinity &&
-    high > targetSweepHigh + minPenetration &&
-    high - targetSweepHigh <= maxPenetration &&
-    close < targetSweepHigh &&
-    upperWick / range >= 0.35
-  ) {
+  else if (sweptHigh !== undefined) {
     sweepType = "BEARISH_SWEEP";
-    sweptLevel = targetSweepHigh;
-    sweepDesc = `Liquidity Sweep de Topo estrutural (varreu ${targetSweepHigh.toFixed(close < 1 ? 5 : 2)} e fechou abaixo)`;
+    sweptLevel = sweptHigh;
+    sweepDesc = `Liquidity Sweep de Topo estrutural (varreu ${sweptHigh.toFixed(close < 1 ? 5 : 2)} e fechou abaixo)`;
   }
 
   // 3) ABSORÇÃO REAL DE VOLUME (Volume >= 1.6× média dos últimos 20 candles + pavio real de defesa)

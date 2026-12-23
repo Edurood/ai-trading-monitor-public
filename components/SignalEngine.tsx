@@ -2032,14 +2032,18 @@ export function analyzeSignal({
       : "Aguardar definição de rompimento de consolidação");
 
   const clamp100 = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
+  const masterAlignedWithSignal =
+    Boolean(masterConsensusResult) &&
+    (finalSignal === "CALL" || finalSignal === "PUT") &&
+    masterConsensusResult!.direction === finalSignal;
   const finalConfidence = clamp100(
-    masterConsensusResult && masterConsensusResult.winProbability >= 0.65
-      ? Math.max(confidence, Math.round(masterConsensusResult.winProbability * 100))
+    masterAlignedWithSignal && masterConsensusResult!.winProbability >= 0.65
+      ? Math.max(confidence, Math.round(masterConsensusResult!.winProbability * 100))
       : confidence
   );
   const finalScore = clamp100(
-    masterConsensusResult && masterConsensusResult.allowed
-      ? Math.max(score, Math.round(masterConsensusResult.winProbability * 100))
+    masterAlignedWithSignal && masterConsensusResult!.allowed
+      ? Math.max(score, Math.round(masterConsensusResult!.winProbability * 100))
       : score
   );
 

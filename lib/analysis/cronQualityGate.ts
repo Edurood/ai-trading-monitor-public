@@ -112,7 +112,7 @@ export function evaluateCronSignalQuality(
   if (chop !== null && chop >= chopCeiling) {
     return { allowed: false, reason: "chop_elevado_mercado_sujo", isCrypto: crypto };
   }
-  if (input.pattern && /DOJI|INDECIS|MARUBOZU/i.test(input.pattern)) {
+  if (input.pattern && /DOJI|INDECIS/i.test(input.pattern)) {
     return { allowed: false, reason: "candle_indecisao_ou_marubozu", isCrypto: crypto };
   }
 
@@ -158,9 +158,6 @@ export function evaluateCronSignalQuality(
     if (input.patternGroupId === "SMC_STRUCTURE") {
       if (input.confidence < 72) {
         return { allowed: false, reason: "smc_confianca_insuficiente", isCrypto: crypto };
-      }
-      if (chop !== null && chop >= 56) {
-        return { allowed: false, reason: "smc_chop_acima_44", isCrypto: crypto };
       }
     }
     if (

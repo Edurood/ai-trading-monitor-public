@@ -706,16 +706,18 @@ async function handleCronExecution(req: NextRequest) {
     }
     if (r.result === "WIN" || r.result === "LOSS" || r.result === "DRAW") {
       const factors = (r.factors || {}) as Record<string, unknown>;
-      outcomeSamples.push({
-        asset: r.asset,
-        timeframe: r.timeframe,
-        pattern:
-          (typeof factors.pattern === "string" && factors.pattern) || "Confluência Mestre",
-        timestamp: r.analyzed_at,
-        result: r.result,
-        signal: r.signal === "CALL" || r.signal === "PUT" ? r.signal : undefined,
-        score: r.score,
-      });
+      if (factors.settlementVersion === 2) {
+        outcomeSamples.push({
+          asset: r.asset,
+          timeframe: r.timeframe,
+          pattern:
+            (typeof factors.pattern === "string" && factors.pattern) || "Confluência Mestre",
+          timestamp: r.analyzed_at,
+          result: r.result,
+          signal: r.signal === "CALL" || r.signal === "PUT" ? r.signal : undefined,
+          score: r.score,
+        });
+      }
     }
   }
 
@@ -1173,6 +1175,8 @@ async function handleCronExecution(req: NextRequest) {
                         item.institutionalZoneSummary || micro.institutionalSummary,
                       quarterMinute: micro.quarterContext.minuteOfQuarter,
                       quarterBias: micro.quarterContext.quarterBias,
+                      entryAt: microEntryAnalyzedAt,
+                      settlementVersion: 2,
                       aiJudgeVerdict: microJudge.verdict,
                       aiJudgeRationale: microJudge.rationale,
                       origin: "cron_micro_q15",
@@ -1420,26 +1424,10 @@ async function handleCronExecution(req: NextRequest) {
         };
       }
 
-      if (!judge.approved || (isBorderlineInstitutional && !judge.liveAiConfirmed)) {
-        bumpSkip(isBorderlineInstitutional ? "zona_cinza_nao_promovida_ia" : "vetado_ia_juiza");
-        continue;
-      }
-      const geminiConfigured = Boolean(
-        process.env.GEMINI_API_KEY?.trim() ||
-          process.env.GOOGLE_API_KEY?.trim() ||
-          process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()
-      );
-      if (
-        !requiresLiveAiApproval({
-          asset: item.asset,
-          geminiConfigured,
-          judgeVerdict: judge.verdict,
-          liveAiConfirmed: judge.liveAiConfirmed,
-          confidence: item.confidence,
-          patternGroupId: item.patternGroupId,
-        })
-      ) {
-        bumpSkip("exige_aprovar_ia_ao_vivo");
+      // Zona Cinza Institucional continua exigindo promoção explícita ao vivo pela IA Juíza;
+      // sinais já aprovados matematicamente pelos 4 Pilares + Quality Gate registram o veredito da IA como observação sem bloqueio por cota/429.
+      if (isBorderlineInstitutional && (!judge.approved || !judge.liveAiConfirmed)) {
+        bumpSkip("zona_cinza_nao_promovida_ia");
         continue;
       }
 
@@ -1460,6 +1448,18 @@ async function handleCronExecution(req: NextRequest) {
       const effectiveExpirationCandles = item.recommendedExpirationCandles ?? expiration;
 
       if (!effectiveDryRun) {
+        const mainSched = computeEbinexOrderSchedule({
+          formingCandleTime: item.formingCandleTime,
+          closedCandleTime: item.candleTime,
+          timeframe: tf,
+          expCandles: effectiveExpirationCandles,
+          secondsRemaining: item.secondsRemaining,
+        });
+        const mainEntryAt =
+          wasPreAlerted && tf !== "M1"
+            ? new Date(mainSched.currentCandleStartMs).toISOString().replace("T", " ").slice(0, 19)
+            : mainSched.nextEntryNormalizedUtc;
+
         // Registra no banco para manter histórico 24/7 e deduplicação entre execuções serverless
         await createAnalysisRecord({
           asset: item.asset,
@@ -1484,6 +1484,8 @@ async function handleCronExecution(req: NextRequest) {
             bayesianTrust: bayesian.trustLevel,
             realMacroTrend: item.realMacroTrend,
             institutionalZones: item.institutionalZoneSummary,
+            entryAt: mainEntryAt,
+            settlementVersion: 2,
             aiJudgeVerdict: judge.verdict,
             aiJudgeModel: judge.modelUsed,
             aiJudgeRationale: judge.rationale,

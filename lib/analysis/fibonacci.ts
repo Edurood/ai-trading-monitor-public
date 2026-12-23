@@ -281,11 +281,11 @@ export function calculateFibonacci(
   const levels: FibonacciLevel[] = FIB_RATIOS.map((item) => {
     let price: number;
     if (isUpTrend) {
-      // Retração da alta: 0% no topo do swing, 100% no fundo do swing
-      price = anchorHigh - span * item.ratio;
+      // Retração da alta: 0% no topo do swing, 100% no fundo; 161.8% expande ACIMA do topo
+      price = item.ratio > 1 ? anchorHigh + span * (item.ratio - 1) : anchorHigh - span * item.ratio;
     } else {
-      // Retração da baixa: 0% no fundo do swing, 100% no topo do swing
-      price = anchorLow + span * item.ratio;
+      // Retração da baixa: 0% no fundo do swing, 100% no topo; 161.8% expande ABAIXO do fundo
+      price = item.ratio > 1 ? anchorLow - span * (item.ratio - 1) : anchorLow + span * item.ratio;
     }
     return {
       ratio: item.ratio,
@@ -325,25 +325,25 @@ export function calculateFibonacci(
   let direction: "COMPRA" | "VENDA" | "NEUTRO" = "NEUTRO";
   let confluenceScore = 0;
 
+  const currentOpen = Number(currentCandle.open);
   const tolerance = Math.min(span * 0.05, Math.max(atr * 0.38, span * 0.02));
   if (isUpTrend) {
-    // Em tendência de alta, retração na zona áurea gera oportunidade de COMPRA
+    // Em tendência de alta, retração na zona áurea gera oportunidade de COMPRA quando há pavio inferior ou candle comprador
     if (currentLow <= goldenMax + tolerance && currentClose >= goldenMin - tolerance) {
-      // Pavio inferior expressivo indica rejeição compradora
-      const lowerWick = Math.min(currentClose, Number(currentCandle.open)) - currentLow;
-      const body = Math.abs(currentClose - Number(currentCandle.open));
-      if (lowerWick > body * 0.7 || isPriceInGoldenPocket) {
+      const lowerWick = Math.min(currentClose, currentOpen) - currentLow;
+      const body = Math.abs(currentClose - currentOpen);
+      if (lowerWick > body * 0.6 || (isPriceInGoldenPocket && currentClose >= currentOpen)) {
         rejectionDetected = true;
         direction = "COMPRA";
         confluenceScore = isPriceInGoldenPocket ? 85 : 70;
       }
     }
   } else {
-    // Em tendência de baixa, retração na zona áurea gera oportunidade de VENDA
+    // Em tendência de baixa, retração na zona áurea gera oportunidade de VENDA quando há pavio superior ou candle vendedor
     if (currentHigh >= goldenMin - tolerance && currentClose <= goldenMax + tolerance) {
-      const upperWick = currentHigh - Math.max(currentClose, Number(currentCandle.open));
-      const body = Math.abs(currentClose - Number(currentCandle.open));
-      if (upperWick > body * 0.7 || isPriceInGoldenPocket) {
+      const upperWick = currentHigh - Math.max(currentClose, currentOpen);
+      const body = Math.abs(currentClose - currentOpen);
+      if (upperWick > body * 0.6 || (isPriceInGoldenPocket && currentClose <= currentOpen)) {
         rejectionDetected = true;
         direction = "VENDA";
         confluenceScore = isPriceInGoldenPocket ? 85 : 70;
@@ -388,7 +388,7 @@ export function calculateFibonacci(
     Math.max(1, chartSlice.length);
   const swingBars = Math.max(1, Math.abs(swingHigh.index - swingLow.index));
   const isValidSwing =
-    selectedLeg !== null &&
+    (selectedLeg !== null || span >= atr * 4.0) &&
     (avgBarRange <= 0 || (span >= Math.max(atr * 2.5, avgBarRange * 3.0) && swingBars >= 4));
 
   return {

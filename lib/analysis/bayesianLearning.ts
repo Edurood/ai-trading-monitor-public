@@ -549,8 +549,14 @@ export function evaluateSetupBayesianTrust(params: {
   if (hourCell.status === "EVITAR") totalDelta = Math.max(-10, totalDelta - 4);
 
   // Não trava o par permanentemente por histórico antigo: penaliza (-4 pts) e alerta,
-  // só bloqueando em caso extremo de >= 6 LOSSes seguidos recentes sem nenhum WIN.
-  const recentPool = assetTfPool.slice(0, 6);
+  // só bloqueando em caso extremo de >= 6 LOSSes seguidos recentes (últimas 24h) sem nenhum WIN.
+  const nowMs = Date.now();
+  const recentPool = assetTfPool
+    .filter((s) => {
+      const ts = parseSampleEpochMs(s.timestamp);
+      return Number.isFinite(ts) && nowMs - ts < 24 * 3600_000;
+    })
+    .slice(0, 6);
   const sixConsecutiveLosses =
     recentPool.length >= 6 && recentPool.every((s) => s.result === "LOSS");
   const shouldPenalizeOrBlock = sixConsecutiveLosses;

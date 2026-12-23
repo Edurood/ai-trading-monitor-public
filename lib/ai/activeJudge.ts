@@ -59,7 +59,7 @@ export interface ActiveJudgeResult {
   diagnostic?: string;
 }
 
-const JUDGE_TIMEOUT_MS = 10_000;
+const JUDGE_TIMEOUT_MS = 4_000;
 const JUDGE_CACHE_TTL_MS = 300_000; // 5 min: nunca reavalia a mesma vela fechada
 const MAX_CALLS_PER_MINUTE = 6; // Bem abaixo do limite RPM gratuito do Gemini
 const MAX_CALLS_PER_HOUR = 45; // Distribui cota ao longo de 24h sem estourar
@@ -388,8 +388,7 @@ CANDIDATO ATUAL (${stageHeading}):
 CRITÉRIOS DE DECISÃO:
 1. VETE se as últimas 2–3 velas mostrarem força contrária agressiva (corpos grandes contra a operação sem rejeição).
 2. VETE se o mercado estiver lateral/ruidoso (CHOP > 60 ou velas alternando sem direção) ou se a última vela já esticou demais (exaustão).
-3. APROVE quando houver alinhamento macro + defesa limpa em zona institucional real (DonForex SRZ/Diagonal, Admiral H1/H4/D1, Girassol, Fibo ou POC) + momentum saudável.
-4. MEMÓRIA REAL (AUTO-APRENDIZADO): Se a Memória Real do Supabase indicar desempenho fraco neste ativo/timeframe (< 50% WR com 4+ operações ou 3+ LOSS seguidos), seja 2x mais rigoroso e VETE na menor dúvida, pavio contra ou perda de força.${
+3. APROVE quando houver alinhamento macro + defesa limpa em zona institucional real (DonForex SRZ/Diagonal, Admiral H1/H4/D1, Girassol, Fibo ou POC) + momentum saudável.${
     isBorderlinePromote
       ? "\n5. ATENÇÃO (DESEMPATE): Como o score está entre 68–74, responda APROVAR SOMENTE se a leitura de Price Action nas velas + cluster institucional estiver realmente limpa e convincente; na menor dúvida, responda CAUTELA ou VETAR."
       : isMicroQuadrant

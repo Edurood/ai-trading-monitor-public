@@ -292,9 +292,31 @@ export function evaluateEconomicEventRisk(
     });
   };
 
+  const isUsDst = (() => {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York",
+        timeZoneName: "short",
+      }).formatToParts(nowDate);
+      return parts.some((p) => p.type === "timeZoneName" && p.value === "EDT");
+    } catch {
+      return false;
+    }
+  })();
+  const usMacroHourUtc = isUsDst ? 12 : 13;
+  const nyseOpenHourUtc = isUsDst ? 13 : 14;
+  const fomcHourUtc = isUsDst ? 18 : 19;
+  const nowUtcDateStr = nowDate.toISOString().slice(0, 10);
+  const OFFICIAL_FOMC_DATES = new Set([
+    "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17",
+    "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-09",
+    "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09",
+    "2027-07-28", "2027-09-22", "2027-11-03", "2027-12-15",
+  ]);
+
   if (utcDay >= 1 && utcDay <= 5) {
     if (isFirstFridayOfMonth(nowDate) && currencies.includes("USD")) {
-      const diff = minutesDiffInDay(utcMinutes, 13, 30);
+      const diff = minutesDiffInDay(utcMinutes, usMacroHourUtc, 30);
       if (diff >= -NEWS_WINDOW_AFTER_MINUTES && diff <= 90) {
         addInternal({
           id: "us-nfp",
@@ -302,14 +324,14 @@ export function evaluateEconomicEventRisk(
           currency: "USD",
           impact: "3_TOUROS",
           minutesToEvent: diff,
-          windowLabel: "13:30 UTC",
+          windowLabel: `${usMacroHourUtc}:30 UTC`,
           description: "Divulgação de folha salarial não-agrícola dos EUA; alta probabilidade de violinada e spread alargado.",
         });
       }
     }
 
     if (currencies.includes("USD")) {
-      const usMacroDiff = minutesDiffInDay(utcMinutes, 13, 30);
+      const usMacroDiff = minutesDiffInDay(utcMinutes, usMacroHourUtc, 30);
       if (usMacroDiff >= -NEWS_WINDOW_AFTER_MINUTES && usMacroDiff <= 45) {
         addInternal({
           id: "us-macro-1330",
@@ -317,12 +339,12 @@ export function evaluateEconomicEventRisk(
           currency: "USD",
           impact: "2_TOUROS",
           minutesToEvent: usMacroDiff,
-          windowLabel: "13:30 UTC",
+          windowLabel: `${usMacroHourUtc}:30 UTC`,
           description: "Horário padrão de divulgação de indicadores de inflação e emprego dos EUA.",
         });
       }
 
-      const nyseOpenDiff = minutesDiffInDay(utcMinutes, 14, 30);
+      const nyseOpenDiff = minutesDiffInDay(utcMinutes, nyseOpenHourUtc, 30);
       if (nyseOpenDiff >= -NEWS_WINDOW_AFTER_MINUTES && nyseOpenDiff <= 30) {
         addInternal({
           id: "nyse-open",
@@ -330,21 +352,21 @@ export function evaluateEconomicEventRisk(
           currency: "USD",
           impact: "2_TOUROS",
           minutesToEvent: nyseOpenDiff,
-          windowLabel: "14:30 UTC",
+          windowLabel: `${nyseOpenHourUtc}:30 UTC`,
           description: "Fluxo institucional de abertura americana com picos bruscos de volatilidade em USD, Ouro e BTC.",
         });
       }
 
-      if (utcDay === 3) {
-        const fomcDiff = minutesDiffInDay(utcMinutes, 19, 0);
+      if (OFFICIAL_FOMC_DATES.has(nowUtcDateStr)) {
+        const fomcDiff = minutesDiffInDay(utcMinutes, fomcHourUtc, 0);
         if (fomcDiff >= -NEWS_WINDOW_AFTER_MINUTES && fomcDiff <= 60) {
           addInternal({
             id: "us-fomc",
-            title: "Janela FOMC / Ata do Federal Reserve",
+            title: "Janela FOMC / Decisão do Federal Reserve",
             currency: "USD",
             impact: "3_TOUROS",
             minutesToEvent: fomcDiff,
-            windowLabel: "19:00 UTC",
+            windowLabel: `${fomcHourUtc}:00 UTC`,
             description: "Decisão de juros/ata do Fed; evite operar reversões técnicas nos minutos próximos.",
           });
         }

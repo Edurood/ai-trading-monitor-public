@@ -508,7 +508,10 @@ async function scanSingleAsset(
     customGroups: options.customGroups ?? [],
   });
   const activeCustomGroups = normalizedGroupsCfg.customGroups ?? [];
-  const closedRegimeGroups = resolveRegimeAutoPatternGroups(closedAnalysis, asset);
+  const enabledGroupSet = new Set(normalizedGroupsCfg.enabledGroups);
+  const closedRegimeGroups = resolveRegimeAutoPatternGroups(closedAnalysis, asset).filter((g) =>
+    enabledGroupSet.has(g)
+  );
   const closedGroupEval = evaluateSimultaneousPatternGroups(
     closedAnalysis,
     closedRegimeGroups,
@@ -554,7 +557,7 @@ async function scanSingleAsset(
   const liveGroupEval = shouldEvaluateLiveForming
     ? evaluateSimultaneousPatternGroups(
         liveAnalysis,
-        resolveRegimeAutoPatternGroups(liveAnalysis, asset),
+        resolveRegimeAutoPatternGroups(liveAnalysis, asset).filter((g) => enabledGroupSet.has(g)),
         asset,
         activeCustomGroups
       )
@@ -578,19 +581,11 @@ async function scanSingleAsset(
   const effectiveSignal = economicRisk.shouldBlockSignals ? "AGUARDAR" : closedPrimarySignal;
   const effectiveScore = Math.min(
     100,
-    Math.round(
-      closedBestMatch
-        ? Math.max(closedAnalysis.signal.score, closedBestMatch.score)
-        : closedAnalysis.signal.score
-    )
+    Math.round(closedBestMatch ? closedBestMatch.score : closedAnalysis.signal.score)
   );
   const effectiveConfidence = Math.min(
     100,
-    Math.round(
-      closedBestMatch
-        ? Math.max(closedAnalysis.signal.confidence, closedBestMatch.confidence)
-        : closedAnalysis.signal.confidence
-    )
+    Math.round(closedBestMatch ? closedBestMatch.confidence : closedAnalysis.signal.confidence)
   );
   const effectiveClassification: "FORTE" | "MODERADO" | "AGUARDAR" =
     economicRisk.shouldBlockSignals
