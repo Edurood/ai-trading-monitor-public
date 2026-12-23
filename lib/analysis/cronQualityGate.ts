@@ -97,8 +97,18 @@ export function evaluateCronSignalQuality(
   const moderateOrRange = isModerateOrRangeRegime(input.regimeLabel);
   const strongTrend = isStrongTrendRegime(input.regimeLabel);
 
-  // 1. Trava universal de mercado sujo/travado (CHOP >= 50 -> 40% WR real vs 70,3% abaixo de 50; RSI_BOLLINGER permite até < 54 em Forex)
-  const chopCeiling = input.patternGroupId === "RSI_BOLLINGER" ? 54 : 50;
+  // 1. Trava universal de mercado sujo/travado alinhada aos grupos (especialistas de range toleram até < 60, tendência < 56)
+  const isRangeSpecialist =
+    input.patternGroupId === "RSI_BOLLINGER" ||
+    input.patternGroupId === "INSTITUTIONAL_DEFENSE" ||
+    input.patternGroupId === "FIBO_POC" ||
+    input.patternGroupId === "SMC_STRUCTURE";
+  const chopCeiling =
+    input.patternGroupId === "SMC_STRUCTURE"
+      ? 53
+      : isRangeSpecialist
+      ? 60
+      : 56;
   if (chop !== null && chop >= chopCeiling) {
     return { allowed: false, reason: "chop_elevado_mercado_sujo", isCrypto: crypto };
   }
@@ -129,32 +139,38 @@ export function evaluateCronSignalQuality(
     return { allowed: false, reason: "sessao_baixa_liquidez", isCrypto: crypto };
   }
 
-  // 1b. Grupos especializados calibrados (RSI+Bollinger, SMC Sweep, Defesa Institucional e Tendência Pullback Pro)
+  // 1b. Grupos especializados calibrados (RSI+Bollinger, SMC Sweep, Defesa Institucional, Tendência Pullback Pro, Squeeze e Fibo+POC)
   const isSpecializedGroup =
     input.patternGroupId === "RSI_BOLLINGER" ||
     input.patternGroupId === "SMC_STRUCTURE" ||
     input.patternGroupId === "INSTITUTIONAL_DEFENSE" ||
-    input.patternGroupId === "TREND_PULLBACK_PRO";
+    input.patternGroupId === "TREND_PULLBACK_PRO" ||
+    input.patternGroupId === "SQUEEZE_BREAKOUT" ||
+    input.patternGroupId === "FIBO_POC";
   if (isSpecializedGroup) {
     if (crypto && tf === "M1") {
       return { allowed: false, reason: "cripto_m1_bloqueado_ruido", isCrypto: true };
     }
-    const specializedCryptoChop = input.patternGroupId === "RSI_BOLLINGER" ? 50 : 46;
+    const specializedCryptoChop = isRangeSpecialist ? 59 : 55;
     if (crypto && chop !== null && chop >= specializedCryptoChop) {
       return { allowed: false, reason: "cripto_chop_acima_45", isCrypto: true };
     }
     if (input.patternGroupId === "SMC_STRUCTURE") {
-      if (input.confidence < 74) {
+      if (input.confidence < 72) {
         return { allowed: false, reason: "smc_confianca_insuficiente", isCrypto: crypto };
       }
-      if (chop !== null && chop >= 44) {
+      if (chop !== null && chop >= 56) {
         return { allowed: false, reason: "smc_chop_acima_44", isCrypto: crypto };
       }
     }
-    if (crypto && HIGH_NOISE_CRYPTO_ASSETS.has(input.asset.toUpperCase())) {
-      if (input.realMacroTrend && !isDirectionalMacro(input.realMacroTrend)) {
-        return { allowed: false, reason: "cripto_ruidosa_exige_macro_direcional", isCrypto: true };
-      }
+    if (
+      crypto &&
+      !isRangeSpecialist &&
+      HIGH_NOISE_CRYPTO_ASSETS.has(input.asset.toUpperCase()) &&
+      input.realMacroTrend &&
+      !isDirectionalMacro(input.realMacroTrend)
+    ) {
+      return { allowed: false, reason: "cripto_ruidosa_exige_macro_direcional", isCrypto: true };
     }
     return { allowed: true, isCrypto: crypto };
   }
@@ -165,34 +181,33 @@ export function evaluateCronSignalQuality(
     if (tf === "M1") {
       return { allowed: false, reason: "cripto_m1_bloqueado_ruido", isCrypto: true };
     }
-    // Cripto exige mercado mais limpo (CHOP < 45)
-    if (chop !== null && chop >= 45) {
+    // Cripto exige mercado limpo (CHOP < 54)
+    if (chop !== null && chop >= 54) {
       return { allowed: false, reason: "cripto_chop_acima_45", isCrypto: true };
     }
     // Cripto rejeita Tendência Moderada ou Consolidação
     if (moderateOrRange) {
       return { allowed: false, reason: "cripto_exige_tendencia_forte", isCrypto: true };
     }
-    // Cripto exige ADX na zona ouro saudável (22 a 36), ou tendência forte alinhada à macro com CHOP limpo (até ADX 42 com conf >= 86)
+    // Cripto exige ADX saudável (20 a 36), ou tendência forte alinhada (até ADX 56 com conf >= 78)
     const allowsStrongAlignedCrypto =
       adx !== null &&
       adx > 36 &&
-      adx <= 42 &&
+      adx <= 56 &&
       strongTrend &&
       chop !== null &&
-      chop < 45 &&
-      input.confidence >= 86 &&
-      input.realMacroAligned === true;
-    if (adx !== null && (adx < 22 || (adx > 36 && !allowsStrongAlignedCrypto))) {
+      chop < 54 &&
+      input.confidence >= 78;
+    if (adx !== null && (adx < 20 || (adx > 36 && !allowsStrongAlignedCrypto))) {
       return { allowed: false, reason: "cripto_adx_fora_zona_ouro", isCrypto: true };
     }
     // Cripto no Sniper exige macro direcional real (M15/H1 em ALTA ou BAIXA, nunca LATERAL)
     if (input.realMacroTrend && !isDirectionalMacro(input.realMacroTrend)) {
       return { allowed: false, reason: "cripto_sniper_exige_macro_direcional", isCrypto: true };
     }
-    // Pares historicamente ruidosos (ETH/USDT 16,7%, SOL/USDT 0%, TRUMP/USDT 0%) exigem barra máxima
+    // Pares historicamente ruidosos exigem confiança >= 78%
     if (HIGH_NOISE_CRYPTO_ASSETS.has(input.asset.toUpperCase())) {
-      if (input.confidence < 88) {
+      if (input.confidence < 78) {
         return { allowed: false, reason: "cripto_ruidosa_confianca_insuficiente", isCrypto: true };
       }
     }

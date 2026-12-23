@@ -68,9 +68,9 @@ export function calculateFibonacci(
   const analysisSlice = candles.slice(0, maxIdx + 1);
   if (analysisSlice.length < 15) return emptyResult;
 
-  // Janela de até 300 candles para detectar pernadas reais por ZigZag filtrado pelo ATR (sem arrastar box fixo a cada barra)
+  // Janela recente de até 120 candles (alinhada ao gráfico visível atual, sem ficar presa centenas de velas atrás)
   const totalLength = analysisSlice.length;
-  const lookbackWindow = Math.min(totalLength, 300);
+  const lookbackWindow = Math.min(totalLength, 120);
   const offset = totalLength - lookbackWindow;
   const chartSlice = analysisSlice.slice(offset);
 
@@ -214,26 +214,7 @@ export function calculateFibonacci(
     candidateLegs.push({ p1: zzPivots[idx - 1], p2: zzPivots[idx] });
   }
 
-  let selectedLeg: { p1: ZPivot; p2: ZPivot } | null = null;
-  for (const leg of candidateLegs) {
-    const legSpan = Math.abs(leg.p2.price - leg.p1.price);
-    const legBars = Math.abs(leg.p2.index - leg.p1.index);
-    if (legSpan < atr * 2.5 || legBars < 4) continue;
-    // Garante que a origem (100%) não foi rompida com convicção e que o preço não escapou > 1.2x ATR além de 0%
-    if (leg.p1.kind === "LOW") {
-      if (lastClose >= leg.p1.price - atr * 0.35 && lastClose <= leg.p2.price + atr * 0.65) {
-        selectedLeg = leg;
-        break;
-      }
-    } else {
-      if (lastClose <= leg.p1.price + atr * 0.35 && lastClose >= leg.p2.price - atr * 0.65) {
-        selectedLeg = leg;
-        break;
-      }
-    }
-  }
-
-  // Fallback seguro caso não exista perna recente limpa no ZigZag: busca maior pernada válida nos últimos pivôs ou extremos
+  // Calcula extremos macro da janela para nunca ancorar em micro-caixinhas quando há uma pernada dominante clara
   let maxPrice = -Infinity;
   let maxIdxLocal = 0;
   let minPrice = Infinity;
@@ -248,25 +229,40 @@ export function calculateFibonacci(
       minIdxLocal = i;
     }
   }
+  const macroSpan = Math.max(0, maxPrice - minPrice);
+
+  // Entre todas as pernadas válidas do ZigZag, escolhe a mais expressiva (maior amplitude) para evitar micro-acumulações
+  let selectedLeg: { p1: ZPivot; p2: ZPivot } | null = null;
+  let bestLegSpan = 0;
+  for (const leg of candidateLegs) {
+    const legSpan = Math.abs(leg.p2.price - leg.p1.price);
+    const legBars = Math.abs(leg.p2.index - leg.p1.index);
+    if (legSpan < atr * 2.5 || legBars < 4) continue;
+    const withinRange =
+      leg.p1.kind === "LOW"
+        ? lastClose >= leg.p1.price - atr * 0.35 && lastClose <= leg.p2.price + atr * 0.65
+        : lastClose <= leg.p1.price + atr * 0.35 && lastClose >= leg.p2.price - atr * 0.65;
+    if (withinRange && legSpan > bestLegSpan) {
+      bestLegSpan = legSpan;
+      selectedLeg = leg;
+    }
+  }
+
+  // Se a maior perna ZigZag ainda cobrir menos de 45% da pernada macro visível, ancora na pernada macro real (Topo ↔ Fundo)
+  if (macroSpan >= atr * 4 && (!selectedLeg || bestLegSpan < macroSpan * 0.45)) {
+    selectedLeg = null;
+  }
 
   const bestHigh = selectedLeg
     ? selectedLeg.p1.kind === "HIGH"
       ? selectedLeg.p1
       : selectedLeg.p2
-    : candidateLegs[0]
-    ? candidateLegs[0].p1.kind === "HIGH"
-      ? candidateLegs[0].p1
-      : candidateLegs[0].p2
     : { index: offset + maxIdxLocal, price: maxPrice, datetime: chartSlice[maxIdxLocal]?.datetime || "" };
 
   const bestLow = selectedLeg
     ? selectedLeg.p1.kind === "LOW"
       ? selectedLeg.p1
       : selectedLeg.p2
-    : candidateLegs[0]
-    ? candidateLegs[0].p1.kind === "LOW"
-      ? candidateLegs[0].p1
-      : candidateLegs[0].p2
     : { index: offset + minIdxLocal, price: minPrice, datetime: chartSlice[minIdxLocal]?.datetime || "" };
 
   const swingHigh = bestHigh;

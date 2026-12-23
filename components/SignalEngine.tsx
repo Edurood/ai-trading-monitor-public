@@ -1599,9 +1599,9 @@ export function analyzeSignal({
         conflicts.push(
           `[REGIME CHOP]: ${marketRegime.summary} — mercado lateral ruidoso bloqueado para evitar falsos rompimentos`
         );
-      } else if (marketRegime.choppinessIndex >= 50) {
+      } else if (marketRegime.choppinessIndex >= 56) {
         conflicts.push(
-          `[REGIME CHOP]: Índice de ruído elevado (CHOP ${marketRegime.choppinessIndex.toFixed(1)} ≥ 50) — mercado sujo bloqueado`
+          `[REGIME CHOP]: Índice de ruído elevado (CHOP ${marketRegime.choppinessIndex.toFixed(1)} ≥ 56) — mercado sujo bloqueado`
         );
       }
       if (marketRegime.isMicroChop) {
