@@ -627,8 +627,14 @@ function evaluateRsiBollingerGroup(
   const bearishDiv =
     mom.divergence === "REGULAR_BEARISH" || mom.divergence === "HIDDEN_BEARISH";
 
-  const bbLowerHit = bb.signal === "LOWER_BAND_REJECTION" && tc.lowerWickRatio >= 0.28;
-  const bbUpperHit = bb.signal === "UPPER_BAND_REJECTION" && tc.upperWickRatio >= 0.28;
+  const bbLowerHit =
+    (bb.signal === "LOWER_BAND_REJECTION" && tc.lowerWickRatio >= 0.28) ||
+    (zones.callClusterStrength >= 1 &&
+      (tc.lowerWickRatio >= 0.3 || zones.triggerCandleQuality === "STRONG_REJECTION_CALL"));
+  const bbUpperHit =
+    (bb.signal === "UPPER_BAND_REJECTION" && tc.upperWickRatio >= 0.28) ||
+    (zones.putClusterStrength >= 1 &&
+      (tc.upperWickRatio >= 0.3 || zones.triggerCandleQuality === "STRONG_REJECTION_PUT"));
 
   const rsiOversoldOk = mom.rsi <= 33 || (mom.rsi <= 38 && bullishDiv);
   const rsiOverboughtOk = mom.rsi >= 67 || (mom.rsi >= 62 && bearishDiv);

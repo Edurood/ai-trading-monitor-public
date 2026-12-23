@@ -1483,9 +1483,9 @@ export function analyzeSignal({
     }
   }
 
-  // Margem Líquida Anti-Ruído (Edge Ratio): evita que 1 ponto de tick mude o sinal
+  // Margem Líquida Anti-Ruído (Edge Ratio): evita que 1 ponto de tick mude o sinal sem matar pullbacks válidos
   const scoreDifferential = Math.abs(bullishScore - bearishScore);
-  const minRequiredDifferential = weights.minRequiredDifferential ?? 18; // Diferencial líquido mínimo para definir direção sem indecisão
+  const minRequiredDifferential = weights.minRequiredDifferential ?? 10; // Diferencial líquido mínimo para definir direção sem travar 4/4.5 pilares
 
   const direction =
     bullishScore > bearishScore && scoreDifferential >= minRequiredDifferential
@@ -1775,7 +1775,7 @@ export function analyzeSignal({
     }
   }
 
-  const confidence = totalScore
+  const rawDiffConfidence = totalScore
     ? Math.max(0, Math.min(100, Math.round((scoreDifferential / totalScore) * 100) - conflicts.length * 10))
     : 0;
   const callConfidence = totalScore
@@ -1784,6 +1784,12 @@ export function analyzeSignal({
   const putConfidence = totalScore
     ? Math.max(0, Math.min(100, Math.round((bearishScore / totalScore) * 100) - conflicts.length * 10))
     : 0;
+  const confidence =
+    direction === "COMPRA"
+      ? callConfidence
+      : direction === "VENDA"
+      ? putConfidence
+      : rawDiffConfidence;
 
   if (hasFullSeriesContext && marketRegime) {
     const gateConfidence =
