@@ -548,8 +548,12 @@ export function evaluateSetupBayesianTrust(params: {
   if (hourCell.status === "OURO") totalDelta = Math.min(8, totalDelta + 2);
   if (hourCell.status === "EVITAR") totalDelta = Math.max(-10, totalDelta - 4);
 
-  const shouldPenalizeOrBlock =
-    trustLevel === "BLOQUEADO_EV_NEGATIVO" || hourCell.status === "EVITAR";
+  // Não trava o par permanentemente por histórico antigo: penaliza (-4 pts) e alerta,
+  // só bloqueando em caso extremo de >= 6 LOSSes seguidos recentes sem nenhum WIN.
+  const recentPool = assetTfPool.slice(0, 6);
+  const sixConsecutiveLosses =
+    recentPool.length >= 6 && recentPool.every((s) => s.result === "LOSS");
+  const shouldPenalizeOrBlock = sixConsecutiveLosses;
 
   const summary =
     trustLevel === "APROVADO_REAL"

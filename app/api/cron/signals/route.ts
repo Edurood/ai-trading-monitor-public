@@ -1362,8 +1362,10 @@ async function handleCronExecution(req: NextRequest) {
         payoutPercent,
       });
 
+      // Má Fase Bayesiana não trava o par para sempre após melhorias do motor:
+      // só bloqueia em caso extremo de 6 LOSSes seguidos recentes sem nenhum WIN.
       if (bayesian.shouldPenalizeOrBlock) {
-        bumpSkip("bloqueio_bayesiano_ou_horario_evitar");
+        bumpSkip("bloqueio_bayesiano_6_losses_seguidos");
         continue;
       }
 
