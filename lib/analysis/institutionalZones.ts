@@ -374,15 +374,9 @@ export function analyzeInstitutionalZones(
   if (body > safeAtr * 2.35 && Math.max(upperWick, lowerWick) / range < 0.22) {
     // Vela muito esticada sem pavio de respiro (alto risco de exaustão/correção imediata)
     triggerCandleQuality = "OVEREXTENDED";
-  } else if (
-    (lowerWick / range >= 0.42 && close >= open - range * 0.15) ||
-    (close > open && body / range >= 0.55 && lowerWick >= upperWick)
-  ) {
+  } else if (lowerWick / range >= 0.38 && close >= open - range * 0.2 && upperWick / range <= 0.28) {
     triggerCandleQuality = "STRONG_REJECTION_CALL";
-  } else if (
-    (upperWick / range >= 0.42 && close <= open + range * 0.15) ||
-    (close < open && body / range >= 0.55 && upperWick >= lowerWick)
-  ) {
+  } else if (upperWick / range >= 0.38 && close <= open + range * 0.2 && lowerWick / range <= 0.28) {
     triggerCandleQuality = "STRONG_REJECTION_PUT";
   }
 

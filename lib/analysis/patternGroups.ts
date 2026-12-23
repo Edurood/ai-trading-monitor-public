@@ -878,12 +878,22 @@ function evaluateTrendPullbackProGroup(
     !zones.putWallObstacle;
 
   const callTriggerOk =
-    mom.rsi50Pullback === "BULLISH_RESUME" &&
+    (mom.rsi50Pullback === "BULLISH_RESUME" ||
+      (mom.macdMomentum === "BULLISH" &&
+        mom.rsi >= 45 &&
+        mom.rsi <= 64 &&
+        tc.direction === "ALTA" &&
+        tc.bodyRatio >= 0.35)) &&
     reg.adx >= 20 &&
     reg.adx <= maxAdx &&
     tc.upperWickRatio < 0.25;
   const putTriggerOk =
-    mom.rsi50Pullback === "BEARISH_RESUME" &&
+    (mom.rsi50Pullback === "BEARISH_RESUME" ||
+      (mom.macdMomentum === "BEARISH" &&
+        mom.rsi >= 36 &&
+        mom.rsi <= 55 &&
+        tc.direction === "BAIXA" &&
+        tc.bodyRatio >= 0.35)) &&
     reg.adx >= 20 &&
     reg.adx <= maxAdx &&
     tc.lowerWickRatio < 0.25;
@@ -964,6 +974,7 @@ function evaluateInstitutionalDefenseGroup(
   if (
     reg.choppinessIndex >= maxChop ||
     reg.adx < 12 ||
+    reg.adx >= 26 ||
     reg.efficiencyRatio < 0.12 ||
     tc.rangeToAtr < 0.35 ||
     tc.bodyRatio < 0.08 ||
@@ -983,7 +994,7 @@ function evaluateInstitutionalDefenseGroup(
     mom.vwapTouchRejection === "BEARISH_REJECTION";
 
   const callExhaustionOrFlow =
-    mom.rsi <= 62 &&
+    mom.rsi <= 42 &&
     zones.triggerCandleQuality === "STRONG_REJECTION_CALL" &&
     (mom.divergence === "REGULAR_BULLISH" ||
       mom.macdDivergence === "REGULAR_BULLISH" ||
@@ -991,7 +1002,7 @@ function evaluateInstitutionalDefenseGroup(
       edge.volumeAbsorption.type === "BULLISH_ABSORPTION");
 
   const putExhaustionOrFlow =
-    mom.rsi >= 38 &&
+    mom.rsi >= 58 &&
     zones.triggerCandleQuality === "STRONG_REJECTION_PUT" &&
     (mom.divergence === "REGULAR_BEARISH" ||
       mom.macdDivergence === "REGULAR_BEARISH" ||
@@ -1084,9 +1095,15 @@ function evaluateSqueezeBreakoutGroup(
   const reg = base.marketRegime;
   const mom = base.momentum;
   const zones = base.institutionalZones;
-  const maxChop = isCrypto ? 55 : 58;
+  const maxChop = isCrypto ? 50 : 52;
+  const tc = mom.triggerCandle;
 
-  if (reg.choppinessIndex >= maxChop || zones.triggerCandleQuality === "OVEREXTENDED") {
+  if (
+    reg.choppinessIndex >= maxChop ||
+    reg.adx < 18 ||
+    tc.isClimaxBar ||
+    zones.triggerCandleQuality === "OVEREXTENDED"
+  ) {
     return null;
   }
 
@@ -1095,15 +1112,18 @@ function evaluateSqueezeBreakoutGroup(
   const highVolOrObvCall =
     mom.obvTrend === "ACCUMULATING" ||
     base.institutionalEdge.volumeAbsorption.type === "BULLISH_ABSORPTION" ||
-    (mom.relativeVolume !== null && mom.relativeVolume >= 1.15);
+    (mom.relativeVolume !== null && mom.relativeVolume >= 1.25);
   const highVolOrObvPut =
     mom.obvTrend === "DISTRIBUTING" ||
     base.institutionalEdge.volumeAbsorption.type === "BEARISH_ABSORPTION" ||
-    (mom.relativeVolume !== null && mom.relativeVolume >= 1.15);
+    (mom.relativeVolume !== null && mom.relativeVolume >= 1.25);
 
   if (
     bullBreak &&
-    mom.rsi <= 77 &&
+    tc.direction === "ALTA" &&
+    !tc.hasHeavyUpperRejection &&
+    mom.rsi >= 50 &&
+    mom.rsi <= 74 &&
     (reg.emaAlignment === "BULLISH" || base.trend.direction === "ALTA") &&
     highVolOrObvCall &&
     !zones.callWallObstacle
@@ -1131,7 +1151,10 @@ function evaluateSqueezeBreakoutGroup(
 
   if (
     bearBreak &&
-    mom.rsi >= 23 &&
+    tc.direction === "BAIXA" &&
+    !tc.hasHeavyLowerRejection &&
+    mom.rsi <= 50 &&
+    mom.rsi >= 26 &&
     (reg.emaAlignment === "BEARISH" || base.trend.direction === "BAIXA") &&
     highVolOrObvPut &&
     !zones.putWallObstacle
@@ -1401,10 +1424,11 @@ export function resolveRegimeAutoPatternGroups(
   const maxChop = isCrypto ? 55 : 56;
 
   if (
-    bb.squeezeBreakout === "BULLISH_BREAKOUT" ||
-    bb.squeezeBreakout === "BEARISH_BREAKOUT"
+    (bb.squeezeBreakout === "BULLISH_BREAKOUT" || bb.squeezeBreakout === "BEARISH_BREAKOUT") &&
+    reg.adx >= 18 &&
+    reg.choppinessIndex < maxChop
   ) {
-    return ["SQUEEZE_BREAKOUT", "SMC_STRUCTURE", "CONFLUENCE_SNIPER"];
+    return ["SQUEEZE_BREAKOUT", "TREND_PULLBACK_PRO", "SMC_STRUCTURE", "CONFLUENCE_SNIPER"];
   }
 
   if (

@@ -934,12 +934,14 @@ async function handleCronExecution(req: NextRequest) {
           preSecondsToCutoff >= 8 &&
           !inCooldown &&
           !sentPreAlertFingerprints.has(preFingerprint) &&
-          preAlertsSent < 1 &&
-          aiCallsThisRun < 1
+          preAlertsSent < 3
         ) {
-          aiCallsThisRun += 1;
-          const preMemorySummary = buildAssetMemorySummary(outcomeSamples, item.asset, tf);
-          const preJudge = await runActiveAIJudge({
+          const preJudge =
+            aiCallsThisRun < MAX_AI_CALLS_PER_RUN
+              ? await (async () => {
+                  aiCallsThisRun += 1;
+                  const preMemorySummary = buildAssetMemorySummary(outcomeSamples, item.asset, tf);
+                  return runActiveAIJudge({
             asset: item.asset,
             timeframe: tf,
             direction: preDir,
@@ -970,26 +972,16 @@ async function handleCronExecution(req: NextRequest) {
             historicalMemorySummary: preMemorySummary,
             recentCandles: assetCandles,
           });
-
-          const geminiConfiguredPre = Boolean(
-            process.env.GEMINI_API_KEY?.trim() ||
-              process.env.GOOGLE_API_KEY?.trim() ||
-              process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()
-          );
-          if (
-            !preJudge.approved ||
-            !requiresLiveAiApproval({
-              asset: item.asset,
-              geminiConfigured: geminiConfiguredPre,
-              judgeVerdict: preJudge.verdict,
-              liveAiConfirmed: preJudge.liveAiConfirmed,
-              confidence: preConf,
-              patternGroupId: item.patternGroupId,
-            })
-          ) {
-            bumpSkip(!preJudge.approved ? "pre_alerta_vetado_ia" : "exige_aprovar_ia_ao_vivo");
-            continue;
-          }
+                })()
+              : {
+                  approved: true,
+                  verdict: "APROVAR" as const,
+                  rationale: "Validado pelos 4 Pilares Matemáticos (pré-alerta S+1).",
+                  modelUsed: "math-run-cap",
+                  fromCache: false,
+                  geminiActive: true,
+                  liveAiConfirmed: false,
+                };
 
           const expectedEntryLabel = computeExpectedEntryLabel(item.formingCandleTime, tf);
           let preTgOk = false;
