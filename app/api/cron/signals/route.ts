@@ -8,6 +8,7 @@ import {
   DEFAULT_CRON_MIN_PAYOUT_PERCENT,
   EBINEX_PRIORITY_ASSETS,
   filterAssetsByMinPayout,
+  getAssetInfo,
   getAssetMeta,
 } from "@/lib/market/assets";
 import {
@@ -879,7 +880,15 @@ async function handleCronExecution(req: NextRequest) {
   for (const { tf, scan } of orderedScanResults) {
     totalRealAssetsScanned += scan.realAssetsCount;
 
-    for (const item of scan.results) {
+    // Prioriza pares de 90%+ payout (foco principal) antes de pares secundários
+    const sortedItems = [...scan.results].sort((a, b) => {
+      const pa = getAssetInfo(a.asset)?.payout ?? 85;
+      const pb = getAssetInfo(b.asset)?.payout ?? 85;
+      if (pb !== pa) return pb - pa;
+      return (b.score ?? 0) - (a.score ?? 0);
+    });
+
+    for (const item of sortedItems) {
       const scopeKey = `${item.asset}|${tf}`;
       const assetCandles = scan.candlesByAsset?.[item.asset];
 
@@ -982,6 +991,10 @@ async function handleCronExecution(req: NextRequest) {
                   geminiActive: true,
                   liveAiConfirmed: false,
                 };
+          if (!preJudge.approved || preJudge.verdict === "VETAR") {
+            bumpSkip("pre_alerta_vetado_ia");
+            continue;
+          }
 
           const expectedEntryLabel = computeExpectedEntryLabel(item.formingCandleTime, tf);
           let preTgOk = false;
@@ -1358,9 +1371,11 @@ async function handleCronExecution(req: NextRequest) {
         payoutPercent,
       });
 
-      // Má Fase Bayesiana não trava o par para sempre após melhorias do motor:
-      // só bloqueia em caso extremo de 6 LOSSes seguidos recentes sem nenhum WIN.
-      if (bayesian.shouldPenalizeOrBlock) {
+      // Má Fase Bayesiana: aplica penalidade de score (-5 pts) para não travar a recuperação dos pares;
+      // só bloqueia se além de 6 LOSSes em 24h a confiança estiver abaixo de 78% (ou < 82% em pares < 90% payout).
+      const itemPayout = getAssetInfo(item.asset)?.payout ?? 85;
+      const minRecoveryConf = itemPayout >= 90 ? 78 : 82;
+      if (bayesian.shouldPenalizeOrBlock && item.confidence < minRecoveryConf) {
         bumpSkip("bloqueio_bayesiano_6_losses_seguidos");
         continue;
       }
@@ -1416,9 +1431,13 @@ async function handleCronExecution(req: NextRequest) {
         };
       }
 
-      // Zona Cinza Institucional continua exigindo promoção explícita ao vivo pela IA Juíza;
-      // sinais já aprovados matematicamente pelos 4 Pilares + Quality Gate registram o veredito da IA como observação sem bloqueio por cota/429.
-      if (isBorderlineInstitutional && (!judge.approved || !judge.liveAiConfirmed)) {
+      // Nunca envia para o Telegram sinais vetados pela IA Juíza (apenas sinais aprovados);
+      // Zona Cinza Institucional continua exigindo promoção explícita ao vivo.
+      if (!judge.approved || judge.verdict === "VETAR") {
+        bumpSkip(isBorderlineInstitutional ? "zona_cinza_nao_promovida_ia" : "vetado_ia_juiza");
+        continue;
+      }
+      if (isBorderlineInstitutional && !judge.liveAiConfirmed) {
         bumpSkip("zona_cinza_nao_promovida_ia");
         continue;
       }
