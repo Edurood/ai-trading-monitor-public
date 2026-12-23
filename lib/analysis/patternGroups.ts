@@ -740,22 +740,42 @@ function evaluateSmcStructureGroup(
     base.marketRegime.emaAlignment !== "BULLISH" || base.momentum.rsi >= 66;
   const bullAbsorb = edge.volumeAbsorption.type === "BULLISH_ABSORPTION";
   const bearAbsorb = edge.volumeAbsorption.type === "BEARISH_ABSORPTION";
+  const bullBbHit = edge.bollinger.signal === "LOWER_BAND_REJECTION";
+  const bearBbHit = edge.bollinger.signal === "UPPER_BAND_REJECTION";
+  const bullAlignedEma = base.marketRegime.emaAlignment === "BULLISH";
+  const bearAlignedEma = base.marketRegime.emaAlignment === "BEARISH";
+
+  const bullQualityOk =
+    bullAbsorb ||
+    bullBbHit ||
+    (bullAlignedEma && adx >= 18) ||
+    (adx >= 22 && chop < 48 && zones.callClusterStrength >= 1) ||
+    (zones.callClusterStrength >= 1 && base.momentum.rsi <= 38);
+  const bearQualityOk =
+    bearAbsorb ||
+    bearBbHit ||
+    (bearAlignedEma && adx >= 18) ||
+    (adx >= 22 && chop < 48 && zones.putClusterStrength >= 1) ||
+    (zones.putClusterStrength >= 1 && base.momentum.rsi >= 62);
+
   const callConfluenceOk =
     !counterHeavyBear &&
     bullCounterRsiOk &&
+    bullQualityOk &&
     (zones.callClusterStrength >= 1 ||
       bullAbsorb ||
       base.momentum.rsi <= 42 ||
       base.momentum.divergence === "REGULAR_BULLISH" ||
-      edge.bollinger.signal === "LOWER_BAND_REJECTION");
+      bullBbHit);
   const putConfluenceOk =
     !counterHeavyBull &&
     bearCounterRsiOk &&
+    bearQualityOk &&
     (zones.putClusterStrength >= 1 ||
       bearAbsorb ||
       base.momentum.rsi >= 58 ||
       base.momentum.divergence === "REGULAR_BEARISH" ||
-      edge.bollinger.signal === "UPPER_BAND_REJECTION");
+      bearBbHit);
 
   const callValid =
     bullSweep &&
